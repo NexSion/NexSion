@@ -44,8 +44,7 @@
   ],
   "externally_connectable": {
     "matches": [
-      "https://nexsion.vercel.app/*",
-      "http://localhost:3000/*"
+      "https://nexsion.vercel.app/*"
     ]
   },
   "commands": {

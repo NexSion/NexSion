@@ -1694,7 +1694,7 @@ async function runUpdateCheck(showBusyState) {
         }
         await NexSionUpdater.installUpdate(result.zipUrl, stage => {
           progressText.textContent = stage, showUpdateProgressToast(stage)
-        });
+        }, result.sha256);
         // If we get here without a reload having happened yet, the tab is about to be replaced anyway.
       } catch (e) {
         console.error("[NexSion] Update install failed:", e);

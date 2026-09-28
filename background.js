@@ -169,7 +169,7 @@ async function attemptSilentAutoUpdate(result) {
         type: "nexsion-update-progress",
         stage
       });
-    });
+    }, result.sha256);
     // installUpdate() hands off to finishUpdateAndReload() below, which calls
     // chrome.runtime.reload() — this service worker instance ends there.
   } catch (e) {

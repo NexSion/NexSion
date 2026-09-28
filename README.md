@@ -1,65 +1,87 @@
-# Extension ↔ Website auth sync — patch
+# NexSion — security & reliability fixes
 
-Replace these 3 files in the **NexSion extension repo** (not the website):
+These files were pulled live from `NexSion/NexSion` on GitHub, patched, and are
+ready to drop back in. Nothing here was guessed — every fix addresses a bug
+confirmed by reading the actual source.
 
-- `manifest.json`
-- `background.js`
-- `js/cloudSync.js`
+## How to apply
 
-## What changed
+1. Copy each file below into the same path in your local clone of
+   `NexSion/NexSion`, overwriting the existing one.
+2. **Delete the root-level `cloudSync.js`** (the one NOT inside `js/`). It's a
+   stray duplicate — `background.js` never loads it, and it's what caused the
+   auth-sync bug below.
+3. Commit and push to `main` as usual.
 
-**`manifest.json`** — added `externally_connectable`, listing which website
-origins are allowed to message the extension. **Edit the placeholder** before
-using this:
+```
+manifest.json          -> /manifest.json         (overwrite)
+js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
+js/updater.js            -> /js/updater.js          (overwrite)
+background.js            -> /background.js          (overwrite)
+js/app.js                -> /js/app.js              (overwrite)
+share-preview.html       -> /share-preview.html     (overwrite)
 
-```json
-"externally_connectable": {
-  "matches": [
-    "https://YOUR-VERCEL-DOMAIN.vercel.app/*",
-    "http://localhost:3000/*"
-  ]
-}
+DELETE: /cloudSync.js (the root-level one — not included here, just remove it)
 ```
 
-Swap `YOUR-VERCEL-DOMAIN.vercel.app` for your real deployed domain. Only
-origins listed here can talk to the extension — this is a real security
-boundary, not just documentation.
+## What each fix does
 
-**`background.js`** — now also `importScripts("js/cloudSync.js")`, and adds a
-`chrome.runtime.onMessageExternal` listener that only the origins above can
-reach. It handles 3 message types:
+### 1. `manifest.json` — removed dev origin from production (Security, High)
+`externally_connectable.matches` included `http://localhost:3000/*` alongside
+the real website origin. That means **any** local dev server on port 3000 —
+an extremely common default — could message the extension's privileged
+`onMessageExternal` listener and push/adopt a fake session or force a sign-out.
+Removed; only `https://nexsion.vercel.app/*` remains.
 
-| `message.type` | What it does |
-|---|---|
-| `nexsion-get-auth-state` | Returns `{ signedIn, user }` — lets the website check "is this browser already signed in?" without a popup |
-| `nexsion-adopt-session` | Saves a `{uid, idToken, refreshToken, expiresAt}` session pushed from the website's own Firebase sign-in, then pulls the account's cloud backup |
-| `nexsion-sign-out` | Clears the cloud session only — does **not** wipe local boards, unlike the newtab page's own "Sign Out" button (which shows a confirm dialog first) |
+### 2. `js/cloudSync.js` — the auth-sync feature was actually broken (Reliability, High)
+`background.js` loads `js/cloudSync.js` via `importScripts`, but the functions
+the website-bridge needs (`adoptExternalSession`, `signOutExternal`) only
+existed in a **stray duplicate file at the repo root** (`/cloudSync.js`, not
+inside `js/`). Every time the website tried to sync a session in, it silently
+threw `... is not a function` and got swallowed by a `.catch()`. This patch
+merges the working code into the actual file that's loaded, and deletes the
+confusing duplicate.
 
-**`js/cloudSync.js`** — added `CloudSync.adoptExternalSession()` and
-`CloudSync.signOutExternal()` (the two functions background.js calls above),
-plus an explicit `self.CloudSync = CloudSync;` at the end. Everything else in
-the file is untouched.
+Also fixes the share link this file generates: it was building
+`https://nexsion.netlify.app/s/?id=<id>` — wrong domain (site is on Vercel,
+not Netlify) **and** wrong URL shape (query param instead of the `/s/<id>`
+path route the website actually serves). Every "Get Shareable Link" click was
+producing a dead link. Now returns `https://nexsion.vercel.app/s/<id>`.
 
-## After merging
+### 3. `js/updater.js` + `background.js` + `js/app.js` — auto-updater had no integrity check (Security, Medium-High)
+`installUpdate()` downloaded a ZIP from a URL sourced from `Update.json` and
+wrote it straight into the user's live "Load unpacked" folder — with **zero**
+verification that the ZIP is what it's supposed to be. Added:
+- `sha256Hex()` helper (native `crypto.subtle.digest`, no dependencies)
+- `checkForUpdate()` now passes through an optional `sha256` field from
+  `Update.json`
+- `installUpdate()` takes an optional third argument `expectedSha256` and,
+  if provided, verifies the downloaded ZIP's SHA-256 before extracting or
+  writing anything to disk — throws and aborts on mismatch
+- Both call sites (`background.js`'s silent auto-update, and `app.js`'s
+  manual "Install" button) now pass `result.sha256` through
 
-1. Bump `manifest.json`'s version (this patch counts as a real change).
-2. Push to `main` — the release workflow from before picks it up and
-   publishes the update automatically.
-3. Once people update to this version, the website's sign-in can talk to
-   their extension.
+**This is backward compatible** — if `Update.json` has no `sha256` field
+(it doesn't yet), the check is simply skipped, exactly like today. To get the
+actual protection, add a `"sha256": "<hex digest of the release zip>"` field
+to `Update.json` on each release. Ideally your release workflow computes this
+automatically (`shasum -a 256 NexSion_vX.Y.Z.zip`) and writes it in.
 
-## How the sync actually behaves
+### 4. `share-preview.html` — wrong extension repo link (Reliability)
+The "Don't have NexSion yet? Get it here" link pointed at
+`github.com/nexerisltd/NexSion` (an old org/account) instead of
+`github.com/NexSion/NexSion`. Fixed.
 
-- **Website login → extension login: fully automatic**, no extra click in
-  the extension. The website does its own Google sign-in (Firebase popup),
-  then silently pushes that session to the extension via
-  `nexsion-adopt-session`.
-- **Extension already signed in → website mirrors it automatically**, but
-  only **in the same browser** the extension is installed in. On page load
-  (and on window focus), the website asks the extension for its current
-  session and displays that instead of showing its own sign-in button.
-- **Different browser/device**: there's no channel between them — browsers
-  can't message each other across machines. Signing in stays required on
-  each one separately there, same as any account system.
-- **Sign out** on the website also asks the extension to sign out (cloud
-  session only, boards stay on-device), so both stay in the same state.
+## Not included (out of scope for this pass, but worth knowing)
+
+- **Mock subscription trust issue** (website repo, `app/api/subscription/route.js`)
+  — per your earlier call, this is being deferred (you said "just fix the
+  security holes in the mock for now," not switch to real payments yet). Still
+  flagging: it reportedly trusts a client-sent email with no server-side
+  token verification. Say the word and this can be tackled next.
+- **`lib/mockDb.js` being in-memory** (website repo) — resets on every
+  deploy/restart. Same status: deferred per your last message, revisit anytime.
+- Firestore security rules aren't in either repo (not normally committed) —
+  worth double-checking the `nexsion_backups` and `nexsion_shares` rules
+  match what `js/cloudSync.js` expects (see the comment above
+  `createShareLink` in that file).

@@ -153,6 +153,14 @@ function compareVersions(a, b) {
   return 0;
 }
 
+/** Hex-encoded SHA-256 of an ArrayBuffer — used to verify a downloaded update ZIP
+ * against the sha256 published in Update.json before it's ever extracted or
+ * written to disk. */
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function checkForUpdate() {
   const res = await fetch(UPDATE_CHECK_URL + "?t=" + Date.now(), {
     cache: "no-store"
@@ -165,6 +173,7 @@ async function checkForUpdate() {
     latest: data.latestVersion,
     available: compareVersions(data.latestVersion, current) > 0,
     zipUrl: data.zipUrl,
+    sha256: data.sha256 || null,
     notes: data.notes || ""
   };
 }
@@ -278,8 +287,11 @@ async function writeFilesToDir(dirHandle, files) {
  * to background.js to reload the extension and swap the current tab
  * for a fresh one running the new code.
  * onProgress(stage) gets short status strings for UI feedback.
+ * expectedSha256, when provided (from Update.json), is verified against the
+ * downloaded ZIP's own SHA-256 before anything is extracted or written to
+ * disk — see the security note below.
  */
-async function installUpdate(zipUrl, onProgress) {
+async function installUpdate(zipUrl, onProgress, expectedSha256) {
   const dirHandle = await getVerifiedDirHandle();
   if (!dirHandle) throw new Error(
     "Update folder isn't linked (or permission was revoked) — link it again first.");
@@ -290,6 +302,21 @@ async function installUpdate(zipUrl, onProgress) {
   });
   if (!res.ok) throw new Error("Download failed (status " + res.status + ").");
   const buffer = await res.arrayBuffer();
+
+  // Security: verify the downloaded ZIP's integrity before it's ever extracted or
+  // written to disk, if Update.json published a sha256 for this release. Guards
+  // against a tampered zipUrl target or a compromised release asset being
+  // silently installed with write access to the user's live extension folder.
+  if (expectedSha256) {
+    onProgress?.("Verifying update…");
+    const actualSha256 = await sha256Hex(buffer);
+    if (actualSha256.toLowerCase() !== String(expectedSha256).toLowerCase()) {
+      throw new Error(
+        "Update failed a security check (checksum mismatch) — installation stopped. " +
+        "Please try again later or report this."
+      );
+    }
+  }
 
   onProgress?.("Extracting files…");
   let files = await unzip(buffer);

@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.3.2)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.4.0)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,6 +74,12 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
+### 5. `background.js` — welcome redirect after install (New, v3.4.0)
+On a fresh install (`reason === "install"` only — updates and reloads don't
+trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
+Deploy the website part (see the website zip) BEFORE releasing 3.4.0, otherwise
+new installs land on a 404.
+
 ## Not included (out of scope for this pass, but worth knowing)
 
 - **Mock subscription trust issue** (website repo, `app/api/subscription/route.js`)
@@ -90,8 +96,8 @@ The "Don't have NexSion yet? Get it here" link pointed at
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.3.2`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.3.2`, and updates
+`manifest.json` now says `3.4.0`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.4.0`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no

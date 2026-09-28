@@ -283,8 +283,22 @@ function setupYoutubeReferrerRule() {
     }]
   }).catch(e => console.warn("[NexSion] Couldn't set YouTube referer rule:", e))
 }
-chrome.runtime.onInstalled.addListener(() => {
-  Store.ensureSeeded(), rebuildContextMenu(), scheduleUpdateChecks()
+// First-run onboarding: right after a fresh install, open the website's welcome
+// flow (sign in -> feature tour -> auto-update setup). Only for reason "install":
+// self-updates and manual reloads report "update" and must not reopen it.
+const WELCOME_URL = "https://nexsion.vercel.app/welcome?src=install";
+async function openWelcomePage() {
+  try {
+    await chrome.tabs.create({
+      url: WELCOME_URL
+    });
+  } catch (e) {
+    console.warn("[NexSion] Couldn't open the welcome page:", e);
+  }
+}
+chrome.runtime.onInstalled.addListener(details => {
+  Store.ensureSeeded(), rebuildContextMenu(), scheduleUpdateChecks(), details && "install" ===
+    details.reason && openWelcomePage()
 }), chrome.runtime.onStartup.addListener(() => {
   rebuildContextMenu(), scheduleUpdateChecks()
 }), chrome.commands.onCommand.addListener(e => {

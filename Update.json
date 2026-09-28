@@ -1,5 +1,6 @@
 {
-  "latestVersion": "3.3.1",
-  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.3.1/NexSion_v3.3.1.zip",
-  "notes": "- Improved: every scrollbar across the extension (settings modal, release notes, boards, search, etc.) now matches the app's theme instead of showing the default OS scrollbar\n- Improved: release notes now open in a proper Notes-style view with tagged, easy-to-scan bullets instead of a cramped inline box of raw dashed lines"
+  "latestVersion": "3.4.0",
+  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.4.0/NexSion_v3.4.0.zip",
+  "notes": "- New: after installing, NexSion opens a welcome guide on the website — sign in, a step-by-step feature tour, and how to set up Auto-Update\n- Fixed: signing in on the website now signs the extension in automatically (the website-to-extension sync was never actually connected)\n- Fixed: shareable links now open the correct page instead of a dead address\n- Improved: tighter security — the extension no longer accepts messages from local dev servers, and updates are checksum-verified before they install",
+  "sha256": "807562c38f25d5fdf30c6ca7f247f0d41aa58ebde21bd5e76af7b02d2166489f"
 }

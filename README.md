@@ -14,7 +14,9 @@ confirmed by reading the actual source.
 3. Commit and push to `main` as usual.
 
 ```
-manifest.json          -> /manifest.json         (overwrite)
+.github/workflows/release.yml -> same path      (overwrite)
+Release.json           -> /Release.json          (overwrite)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.3.2)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -85,3 +87,15 @@ The "Don't have NexSion yet? Get it here" link pointed at
   worth double-checking the `nexsion_backups` and `nexsion_shares` rules
   match what `js/cloudSync.js` expects (see the comment above
   `createShareLink` in that file).
+
+## Releasing (automatic)
+
+`manifest.json` now says `3.3.2`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.3.2`, and updates
+`Update.json` (now including the zip's `sha256`, which activates the updater
+check above). The website's "Get NexSion" button goes to `/api/download`, which
+always redirects to the newest release zip (cached up to ~5 minutes) — no
+website change or manual link needed.
+
+For every future release: edit `notes` in `Release.json`, bump `version` in
+`manifest.json`, push. A push that doesn't change the version does nothing.

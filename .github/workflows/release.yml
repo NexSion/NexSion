@@ -1,10 +1,15 @@
 name: Build & Release Extension
 
-# Fires only when manifest.json actually changes on main — i.e. whenever you
-# bump the "version" field as part of shipping a new release. A plain
-# code-fix push that doesn't touch the version number won't trigger a
-# release, which matches how Chrome extension versioning has to work anyway
-# (every release needs a unique version number).
+# Fires only when manifest.json changes on main — i.e. whenever you bump the
+# "version" field to ship a release. A push that doesn't change the version
+# number builds nothing (Chrome requires every release to have a unique version).
+#
+# To ship a release:
+#   1. Edit the "notes" field in Release.json (use "- New:", "- Fixed:",
+#      "- Improved:" or "- Changed:" prefixes — the in-app release notes style them).
+#   2. Bump "version" in manifest.json.
+#   3. Push to main. Everything else below is automatic, and the website's
+#      "Get NexSion" button (/api/download) serves the new zip within ~5 minutes.
 on:
   push:
     branches: [main]
@@ -43,12 +48,29 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Update.json and Release.json (read by js/updater.js's self-updater)
-      # are kept in lockstep with manifest.json automatically, so you only
-      # ever have to edit Release.json's "notes" field by hand — everything
-      # else (version numbers, the zip download URL) is derived.
+      # Update.json / Release.json are excluded from the zip on purpose: the
+      # self-updater fetches them from raw.githubusercontent.com, never from
+      # disk, and leaving them out means the zip's SHA-256 can be written into
+      # Update.json without a chicken-and-egg problem.
+      - name: Zip the extension
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          mkdir -p dist
+          zip -r "dist/NexSion_v${{ steps.v.outputs.version }}.zip" . \
+            -x ".git/*" ".github/*" "dist/*" "*.md" "screenshots/*" "node_modules/*" \
+               "Update.json" "Release.json"
+
+      - name: Compute zip checksum
+        if: steps.check.outputs.exists == 'false'
+        id: sum
+        run: |
+          SHA=$(sha256sum "dist/NexSion_v${{ steps.v.outputs.version }}.zip" | cut -d' ' -f1)
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Sync Update.json / Release.json to the new version
         if: steps.check.outputs.exists == 'false'
+        env:
+          ZIP_SHA256: ${{ steps.sum.outputs.sha256 }}
         run: |
           node -e "
             const fs = require('fs');
@@ -62,30 +84,15 @@ jobs:
             const update = JSON.parse(fs.readFileSync('Update.json', 'utf8'));
             update.latestVersion = version;
             update.zipUrl = \`https://github.com/\${repo}/releases/download/v\${version}/NexSion_v\${version}.zip\`;
+            update.sha256 = process.env.ZIP_SHA256;
             update.notes = releaseNotes.notes;
             fs.writeFileSync('Update.json', JSON.stringify(update, null, 2) + '\n');
+
+            fs.writeFileSync('RELEASE_BODY.md', releaseNotes.notes + '\n');
           "
 
-      - name: Commit synced release metadata
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          git config user.name "nexsion-release-bot"
-          git config user.email "actions@github.com"
-          git add Release.json Update.json
-          git diff --cached --quiet || git commit -m "chore: sync release metadata to v${{ steps.v.outputs.version }}"
-          git push
-
-      - name: Zip the extension
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          mkdir -p dist
-          zip -r "dist/NexSion_v${{ steps.v.outputs.version }}.zip" . \
-            -x ".git/*" ".github/*" "dist/*" "*.md" "screenshots/*" "node_modules/*"
-
-      - name: Prepare release notes
-        if: steps.check.outputs.exists == 'false'
-        run: node -e "require('fs').writeFileSync('RELEASE_BODY.md', require('./Release.json').notes + '\n')"
-
+      # Release first, metadata second: installed extensions poll Update.json,
+      # so it must never announce a version whose zip isn't downloadable yet.
       - name: Create GitHub Release
         if: steps.check.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
@@ -96,3 +103,12 @@ jobs:
           files: dist/NexSion_v${{ steps.v.outputs.version }}.zip
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Commit synced release metadata
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          git config user.name "nexsion-release-bot"
+          git config user.email "actions@github.com"
+          git add Release.json Update.json
+          git diff --cached --quiet || git commit -m "chore: sync release metadata to v${{ steps.v.outputs.version }}"
+          git push

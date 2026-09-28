@@ -1,4 +1,4 @@
 {
-  "version": "3.3.1",
-  "notes": "- Improved: every scrollbar across the extension (settings modal, release notes, boards, search, etc.) now matches the app's theme instead of showing the default OS scrollbar\n- Improved: release notes now open in a proper Notes-style view with tagged, easy-to-scan bullets instead of a cramped inline box of raw dashed lines"
+  "version": "3.3.2",
+  "notes": "- Fixed: signing in on the website now signs the extension in automatically (the website-to-extension sync was never actually connected)\n- Fixed: shareable links now open the correct page instead of a dead address\n- Improved: tighter security — the extension no longer accepts messages from local dev servers, and updates can be checksum-verified before they install"
 }

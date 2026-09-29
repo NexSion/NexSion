@@ -74,7 +74,13 @@ async function linkUpdateFolder() {
   }
   const handle = await window.showDirectoryPicker({
     id: "nexsion-update-folder",
-    mode: "readwrite"
+    mode: "readwrite",
+    // Browsers deliberately don't expose (or let a page preset) the OS path an
+    // unpacked extension was loaded from — no API can jump the picker straight
+    // to that folder. "downloads" is the closest safe default, since that's
+    // usually where the downloaded zip was extracted. After the first pick,
+    // the "id" above makes Chrome remember and reopen the same folder anyway.
+    startIn: "downloads"
   });
   let manifestHandle;
   try {

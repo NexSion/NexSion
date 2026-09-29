@@ -385,6 +385,16 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     return !0;
   }
 
+  if (message.type === "nexsion-open-settings-updates") {
+    openUpdatesTab().then(() => sendResponse({
+      ok: !0
+    })).catch(e => sendResponse({
+      ok: !1,
+      error: e.message
+    }));
+    return !0;
+  }
+
   if (message.type === "nexsion-sign-out") {
     CloudSync.signOutExternal().then(() => sendResponse({
       ok: !0

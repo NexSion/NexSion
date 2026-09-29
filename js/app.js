@@ -2657,7 +2657,19 @@ function startOnboarding() {
 async function finishOnboarding() {
   closeModal("onboardingModal"), await chrome.storage.local.set({
     nexsion_onboarding_seen: !0
-  })
+  });
+  // One more thing before we let go: get the update folder linked while the
+  // person is already in a "setting things up" mindset, instead of leaving it
+  // undiscovered until a later update notification.
+  const linked = await NexSionUpdater.isUpdateFolderLinked().catch(() => true);
+  if (!linked) {
+    toast("One more thing — link your update folder so NexSion can update itself");
+    setTimeout(() => {
+      syncSettingsToggles();
+      openModal("settingsModal");
+      document.querySelector('.settings-tab-btn[data-tab="updates"]')?.click();
+    }, 900);
+  }
 }
 document.getElementById("onboardingNextBtn").addEventListener("click", () => {
     onboardingStepIndex === ONBOARDING_STEPS.length - 1 ? finishOnboarding() : (

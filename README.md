@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.4.0)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.5.0)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.4.0)
+### 5. `background.js` — welcome redirect after install (New, v3.5.0)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.4.0, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.5.0, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.4.0`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.4.0`, and updates
+`manifest.json` now says `3.5.0`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.5.0`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -105,3 +105,26 @@ website change or manual link needed.
 
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
+
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.5.0)
+- `js/app.js`: right after the in-extension onboarding tour finishes, if the
+  update folder isn't linked yet, NexSion now shows a toast and opens
+  Settings → Updates automatically — instead of leaving it to be discovered
+  later from a notification.
+- `js/updater.js`: the folder picker now opens in **Downloads** by default
+  (`startIn: "downloads"`). Note: no browser API lets a page know or preset
+  the exact OS folder an unpacked extension was loaded from — this is the
+  closest safe default, since that's usually where the zip was extracted.
+  After the first pick, Chrome remembers and reopens that exact folder anyway.
+- `background.js`: added a new `externally_connectable` message,
+  `nexsion-open-settings-updates`, so the website's `/welcome` flow can open
+  the extension's own Updates panel in one click (see the website zip).
+
+### Also: sharing was broken by a missing Firestore rule, not code
+Every "Get Shareable Link" opened a page showing "This link isn't valid
+anymore" — the domain/shape bug fixed earlier in this file was real, but even
+after fixing it, this still would have failed, because the Firestore rule
+that lets anyone **read** a `nexsion_shares` document (without signing in)
+was never set. See the website zip's README for the exact rule to paste into
+the Firebase Console — this is NOT a file in either repo, so it has to be
+done by hand there.

@@ -273,6 +273,7 @@ async function decodeShareCode(e) {
   throw new Error("That doesn't look like a NexSion share code.")
 }
 let currentShareCode = "";
+let currentShareLink = "";
 
 // Practical URL length ceilings for wa.me/t.me share links before mobile
 // browsers or the receiving app start truncating the message silently. Well
@@ -294,40 +295,65 @@ function countShareContents(payload) {
 // content preview, the encoded code, and enables/disables the messaging
 // shortcuts based on whether the code is safely short enough for a URL.
 async function presentShareModal(payload, title) {
-  currentShareCode = await encodeShareCode(payload);
   const { boardCount, linkCount } = countShareContents(payload);
 
   document.getElementById("shareCodePageName").textContent = title;
-  document.getElementById("shareCodeBox").value = currentShareCode;
 
   const linkLabel = `${linkCount} link${linkCount === 1 ? "" : "s"}`;
   const boardLabel = boardCount > 1 ? `${boardCount} boards • ` : "";
   document.getElementById("shareCodeSummary").innerHTML =
     `<span class="share-code-icon">🔗</span><span>${boardLabel}${linkLabel}</span>`;
 
-  const tooLong = currentShareCode.length > SHARE_CODE_SAFE_LENGTH;
-  const warningEl = document.getElementById("shareCodeSizeWarning"),
-    whatsAppBtn = document.getElementById("shareCodeWhatsAppBtn"),
-    telegramBtn = document.getElementById("shareCodeTelegramBtn");
-  warningEl.classList.toggle("hidden", !tooLong);
-  if (tooLong) {
-    warningEl.textContent =
-      `This share code is large (${linkCount} links) — WhatsApp/Telegram links can truncate ` +
-      "long messages. Use \"Copy Code\" and paste it directly instead.";
-  }
-  whatsAppBtn.classList.toggle("hidden", tooLong);
-  telegramBtn.classList.toggle("hidden", tooLong);
+  // Link-only sharing: no code is ever generated or shown here. Whoever opens
+  // the link gets a one-click "Add to NexSion" — nothing to copy or paste.
+  document.getElementById("shareCodeBox")?.classList.add("hidden");
+  document.getElementById("copyShareCodeBtn")?.classList.add("hidden");
+  document.getElementById("shareCodeSizeWarning")?.classList.add("hidden");
 
-  const nativeBtn = document.getElementById("shareCodeNativeBtn");
+  const linkBox = document.getElementById("shareLinkBox"),
+    getLinkBtn = document.getElementById("getShareLinkBtn"),
+    whatsAppBtn = document.getElementById("shareCodeWhatsAppBtn"),
+    telegramBtn = document.getElementById("shareCodeTelegramBtn"),
+    nativeBtn = document.getElementById("shareCodeNativeBtn");
+
+  whatsAppBtn.classList.remove("hidden");
+  telegramBtn.classList.remove("hidden");
+
+  async function generateLink({ silent } = {}) {
+    getLinkBtn.disabled = !0, getLinkBtn.textContent = "Creating link…";
+    try {
+      currentShareLink = await CloudSync.createShareLink(payload, title);
+      linkBox.value = currentShareLink;
+      if (!silent) {
+        try {
+          await navigator.clipboard.writeText(currentShareLink);
+          toast("Link created and copied to clipboard");
+        } catch {
+          toast("Link created — copy it above");
+        }
+      }
+      getLinkBtn.textContent = "Get New Link";
+    } catch (err) {
+      linkBox.value = "";
+      toast(err.message || "Couldn't create the share link");
+      getLinkBtn.textContent = "Get Shareable Link";
+    } finally {
+      getLinkBtn.disabled = !1;
+    }
+  }
+
+  getLinkBtn.onclick = () => generateLink();
+
   if (navigator.share) {
     nativeBtn.classList.remove("hidden");
     nativeBtn.onclick = async () => {
+      if (!currentShareLink) await generateLink({ silent: !0 });
+      if (!currentShareLink) return;
       try {
         await navigator.share({
           title: `NexSion — ${title}`,
-          text:
-            `Check out "${title}" — paste this into NexSion's "Import a shared page":\n\n` +
-            currentShareCode,
+          text: `Check out "${title}" on NexSion:`,
+          url: currentShareLink,
         });
       } catch (e) {
         if (e?.name !== "AbortError") console.warn("Native share failed:", e);
@@ -337,34 +363,10 @@ async function presentShareModal(payload, title) {
     nativeBtn.classList.add("hidden");
   }
 
-  document.getElementById("shareLinkBox").value = "";
-  document.getElementById("getShareLinkBtn").disabled = !1;
-  document.getElementById("getShareLinkBtn").textContent = "Get Shareable Link";
-  document.getElementById("getShareLinkBtn").onclick = async () => {
-    const btn = document.getElementById("getShareLinkBtn"),
-      linkBox = document.getElementById("shareLinkBox");
-    btn.disabled = !0, btn.textContent = "Creating link…";
-    try {
-      const url = await CloudSync.createShareLink(payload, title);
-      linkBox.value = url;
-      linkBox.select();
-      try {
-        await navigator.clipboard.writeText(url);
-        toast("Link created and copied to clipboard");
-      } catch {
-        toast("Link created — copy it above");
-      }
-      btn.textContent = "Get New Link";
-    } catch (err) {
-      toast(err.message || "Couldn't create the share link");
-      btn.textContent = "Get Shareable Link";
-    } finally {
-      btn.disabled = !1;
-    }
-  };
-
   openModal("shareCodeModal");
-  document.getElementById("shareCodeBox").select();
+  linkBox.value = "Creating link…";
+  await generateLink({ silent: !0 });
+  linkBox.select();
 }
 
 async function sharePage(e) {
@@ -2516,16 +2518,14 @@ document.getElementById("wallpaperUrlSaveBtn").addEventListener("click", async (
   } catch (e) {
     console.warn("Clipboard write failed:", e), toast("Couldn't access the clipboard")
   }
-}), document.getElementById("shareCodeWhatsAppBtn").addEventListener("click", () => {
-  const e =
-    "Check out this NexSion page I made — paste this into NexSion's \"Import a shared page\":\n\n" +
-    currentShareCode;
+}), document.getElementById("shareCodeWhatsAppBtn").addEventListener("click", async () => {
+  if (!currentShareLink) return void toast("Still creating the link — try again in a second");
+  const e = "Check out this NexSion page I made:\n\n" + currentShareLink;
   window.open("https://wa.me/?text=" + encodeURIComponent(e), "_blank")
-}), document.getElementById("shareCodeTelegramBtn").addEventListener("click", () => {
-  const e =
-    "Check out this NexSion page I made — paste this into NexSion's \"Import a shared page\":\n\n" +
-    currentShareCode;
-  window.open("https://t.me/share/url?url=&text=" + encodeURIComponent(e), "_blank")
+}), document.getElementById("shareCodeTelegramBtn").addEventListener("click", async () => {
+  if (!currentShareLink) return void toast("Still creating the link — try again in a second");
+  window.open("https://t.me/share/url?url=" + encodeURIComponent(currentShareLink) +
+    "&text=" + encodeURIComponent("Check out this NexSion page I made:"), "_blank")
 });
 document.getElementById("importPageBtn").addEventListener("click", () => {
   document.getElementById("importCodeInput").value = "", openModal("importCodeModal")

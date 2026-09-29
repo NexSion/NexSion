@@ -1,4 +1,4 @@
 {
-  "version": "3.5.0",
-  "notes": "- New: after finishing the welcome tour, NexSion now prompts you straight away to link your update folder so Auto-Update can work\n- New: the website's welcome guide can now open NexSion's Update settings for you directly, instead of just describing where to find them\n- Fixed: shareable links now actually load (this needed a one-time Firestore permissions fix too — see the website README)\n- Fixed: signing in on the website now signs the extension in automatically\n- Improved: the update-folder picker now opens in Downloads by default instead of wherever it last was\n- Improved: tighter security — no local dev origins allowed, and updates are checksum-verified before install"
+  "version": "3.6.0",
+  "notes": "- New: sharing is now fully link-based — no more codes to copy or paste, on either end\n- New: opening a shared link now shows a one-click \"Add to NexSion\" button; for a single board you pick which page to add it to (or create a new one), a shared page always becomes a new page automatically\n- Changed: the Share panel now shows a ready link immediately instead of a code, with WhatsApp/Telegram/native share all sending the link"
 }

@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.5.0)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.6.0)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.5.0)
+### 5. `background.js` — welcome redirect after install (New, v3.6.0)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.5.0, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.6.0, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.5.0`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.5.0`, and updates
+`manifest.json` now says `3.6.0`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.6.0`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +106,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.5.0)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.6.0)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -128,3 +128,24 @@ that lets anyone **read** a `nexsion_shares` document (without signing in)
 was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
+
+### 7. Link-only sharing, no code anywhere (New, v3.6.0)
+Per your request: sharing no longer involves any code to copy or paste, on
+either side.
+
+- `js/app.js` (`presentShareModal`): the Share panel now generates and shows
+  the link immediately when opened — the raw NXS2 code box and "Copy Code"
+  button are hidden. WhatsApp, Telegram, and native share (mobile) all send
+  the link itself now, not a code.
+- `background.js`: two new `externally_connectable` messages —
+  `nexsion-get-pages` (lists the person's pages, for the picker on the
+  website) and `nexsion-import-share` (imports a shared board or page
+  straight into local storage, no code involved). See `importSharedPayload()`.
+- The website's `/s/[id]` page (see the website zip) now has a real
+  "Add to NexSion" button: a single shared board lets the receiver pick which
+  of their pages to add it to (or create a new one); a shared whole page
+  always becomes a new page automatically, per your instruction — no picker
+  shown for that case.
+- The old "paste a code" import (Settings → "Import a shared page") still
+  works as a fallback/offline option and is untouched — only the *share*
+  side and the *link* flow no longer involve a code.

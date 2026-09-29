@@ -338,6 +338,86 @@ chrome.runtime.onInstalled.addListener(details => {
   }), chrome.notifications.clear(e)
 });
 
+/**
+ * Imports a shared-link payload directly into local storage — no code, no
+ * clipboard, no "paste into NexSion" step. Two shapes, matching what
+ * CloudSync.createShareLink() / Store.exportPageData() already produce:
+ *   - board share: { kind: "board", board: {name}, links: [...] }
+ *     -> targetPageId picks WHICH existing page to add it to, or the
+ *        sentinel "__new__" to create a fresh page for it instead.
+ *   - page share:  { page: {name}, boards: [{name, links}, ...] }
+ *     -> always becomes a brand-new page; there is nothing to pick.
+ */
+async function importSharedPayload({
+  payload,
+  targetPageId
+}) {
+  if (!payload) throw new Error("Nothing to import");
+
+  if (payload.kind === "board" && payload.board && Array.isArray(payload.links)) {
+    let pageId = targetPageId;
+    let pageName = null;
+    if (!pageId || pageId === "__new__") {
+      const page = await Store.addPage(payload.board.name || "Imported Board");
+      pageId = page.id;
+      pageName = page.name;
+    } else {
+      const pages = await Store.getPages();
+      if (!pages.some(p => p.id === pageId)) throw new Error(
+        "That page no longer exists — refresh and pick another.");
+    }
+    const board = await Store.addBoard(pageId, payload.board.name || "Untitled Board");
+    let linksAdded = 0;
+    for (const link of payload.links) {
+      if (!link.url) continue;
+      await Store.addItem({
+        boardId: board.id,
+        title: link.title,
+        url: link.url,
+        description: link.description
+      });
+      linksAdded++;
+    }
+    return {
+      kind: "board",
+      pageId,
+      pageName,
+      boardName: board.name,
+      linksAdded
+    };
+  }
+
+  if (payload.page && Array.isArray(payload.boards)) {
+    const page = await Store.addPage(payload.page.name || "Imported Page");
+    let boardsAdded = 0,
+      linksAdded = 0;
+    for (const b of payload.boards) {
+      const board = await Store.addBoard(page.id, b.name || "Untitled Board", b.color ||
+        void 0, b.column ?? 0);
+      boardsAdded++;
+      for (const link of b.links || []) {
+        if (!link.url) continue;
+        await Store.addItem({
+          boardId: board.id,
+          title: link.title,
+          url: link.url,
+          description: link.description
+        });
+        linksAdded++;
+      }
+    }
+    return {
+      kind: "page",
+      pageId: page.id,
+      pageName: page.name,
+      boardsAdded,
+      linksAdded
+    };
+  }
+
+  throw new Error("Unrecognized share format");
+}
+
 /* ---------------- Website <-> extension session bridge ----------------
  * Only reachable from origins listed in manifest.json's
  * "externally_connectable" (the NexSion website). Lets the website:
@@ -377,6 +457,44 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
       });
     }).catch(e => {
       console.warn("[NexSion] Couldn't adopt session pushed from website:", e);
+      sendResponse({
+        ok: !1,
+        error: e.message
+      });
+    });
+    return !0;
+  }
+
+  if (message.type === "nexsion-get-pages") {
+    Store.getPages().then(pages => sendResponse({
+      ok: !0,
+      pages: pages.map(p => ({
+        id: p.id,
+        name: p.name
+      }))
+    })).catch(e => sendResponse({
+      ok: !1,
+      error: e.message
+    }));
+    return !0;
+  }
+
+  // Direct link-only sharing: the website already has the decoded share payload
+  // (it read it straight from Firestore), so importing it needs no code for the
+  // person to copy anywhere — just a target page for a single board, or nothing
+  // for a whole shared page (which always lands as a new page, per product
+  // decision, so there's no picker to show in that case).
+  if (message.type === "nexsion-import-share") {
+    importSharedPayload(message).then(result => {
+      sendResponse({
+        ok: !0,
+        ...result
+      });
+      broadcast({
+        type: "boards-changed"
+      });
+    }).catch(e => {
+      console.warn("[NexSion] Import from shared link failed:", e);
       sendResponse({
         ok: !1,
         error: e.message

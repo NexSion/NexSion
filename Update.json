@@ -1,6 +1,6 @@
 {
-  "latestVersion": "3.4.0",
-  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.4.0/NexSion_v3.4.0.zip",
-  "notes": "- New: after installing, NexSion opens a welcome guide on the website — sign in, a step-by-step feature tour, and how to set up Auto-Update\n- Fixed: signing in on the website now signs the extension in automatically (the website-to-extension sync was never actually connected)\n- Fixed: shareable links now open the correct page instead of a dead address\n- Improved: tighter security — the extension no longer accepts messages from local dev servers, and updates are checksum-verified before they install",
-  "sha256": "807562c38f25d5fdf30c6ca7f247f0d41aa58ebde21bd5e76af7b02d2166489f"
+  "latestVersion": "3.5.0",
+  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.5.0/NexSion_v3.5.0.zip",
+  "notes": "- New: after finishing the welcome tour, NexSion now prompts you straight away to link your update folder so Auto-Update can work\n- New: the website's welcome guide can now open NexSion's Update settings for you directly, instead of just describing where to find them\n- Fixed: shareable links now actually load (this needed a one-time Firestore permissions fix too — see the website README)\n- Fixed: signing in on the website now signs the extension in automatically\n- Improved: the update-folder picker now opens in Downloads by default instead of wherever it last was\n- Improved: tighter security — no local dev origins allowed, and updates are checksum-verified before install",
+  "sha256": "469bc0208f8591852ad9ef4e6817d1a456768c3916838e44039014766e57eb9f"
 }

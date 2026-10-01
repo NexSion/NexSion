@@ -8,6 +8,28 @@ const FIREBASE_CONFIG = {
   `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents`;
 let cachedSession = null,
   pushTimer = null;
+
+// No fetch() in this file used to have a timeout, so a flaky network,
+// captive portal, or DNS hiccup could leave a request pending forever —
+// which looks exactly like "stuck on a blank screen, even reloading doesn't
+// help" (a fresh reload just recreates the same hung request if the network
+// condition persists). Every network call below now fails after 10s instead
+// of hanging indefinitely, so the rest of the app can show an error and
+// recover instead of waiting forever for a response that may never come.
+async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal
+    });
+  } catch (e) {
+    throw "AbortError" === e.name ? new Error("Request timed out — check your connection") : e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function loadSession() {
   if (cachedSession) return cachedSession;
   const {
@@ -24,7 +46,7 @@ async function clearSession() {
   cachedSession = null, await chrome.storage.local.remove("cs_session")
 }
 async function signInWithGoogleToken(e) {
-  const o = await fetch(`${IDENTITY_TOOLKIT_URL}:signInWithIdp?key=${FIREBASE_CONFIG.apiKey}`, {
+  const o = await fetchWithTimeout(`${IDENTITY_TOOLKIT_URL}:signInWithIdp?key=${FIREBASE_CONFIG.apiKey}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
@@ -46,7 +68,7 @@ async function signInWithGoogleToken(e) {
   return await saveSession(a), a
 }
 async function refreshSession(e) {
-  const o = await fetch(`${SECURE_TOKEN_URL}?key=${FIREBASE_CONFIG.apiKey}`, {
+  const o = await fetchWithTimeout(`${SECURE_TOKEN_URL}?key=${FIREBASE_CONFIG.apiKey}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded"
@@ -169,7 +191,7 @@ async function pushToCloud() {
         }
       }
     },
-    res = await fetch(`${FIRESTORE_BASE}/nexsion_backups/${session.uid}`, {
+    res = await fetchWithTimeout(`${FIRESTORE_BASE}/nexsion_backups/${session.uid}`, {
       method: "PATCH",
       headers: {
         Authorization: `Bearer ${session.idToken}`,
@@ -188,7 +210,7 @@ async function pullFromCloud({
     applied: !1,
     hadDoc: !1
   };
-  const res = await fetch(`${FIRESTORE_BASE}/nexsion_backups/${session.uid}`, {
+  const res = await fetchWithTimeout(`${FIRESTORE_BASE}/nexsion_backups/${session.uid}`, {
     headers: {
       Authorization: `Bearer ${session.idToken}`
     }
@@ -361,7 +383,7 @@ async function createShareLink(payload, title) {
         createdAt: { integerValue: String(Date.now()) },
       },
     },
-    res = await fetch(
+    res = await fetchWithTimeout(
       `${FIRESTORE_BASE}/nexsion_shares?documentId=${shareId}`,
       {
         method: "POST",
@@ -401,7 +423,7 @@ async function getRemoteUpdatedAt(session) {
   // mask.fieldPaths limits Firestore's response to just this one field,
   // instead of transferring the entire (potentially large) boards/pages/
   // items JSON blob just to check a timestamp.
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     `${FIRESTORE_BASE}/nexsion_backups/${session.uid}?mask.fieldPaths=updatedAt`, {
       headers: {
         Authorization: `Bearer ${session.idToken}`

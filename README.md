@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.7.0)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.0)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.7.0)
+### 5. `background.js` — welcome redirect after install (New, v3.8.0)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.7.0, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.8.0, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.7.0`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.7.0`, and updates
+`manifest.json` now says `3.8.0`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.8.0`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +106,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.7.0)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.0)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -129,7 +129,7 @@ was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
 
-### 7. Link-only sharing, no code anywhere (New, v3.7.0)
+### 7. Link-only sharing, no code anywhere (New, v3.8.0)
 Per your request: sharing no longer involves any code to copy or paste, on
 either side.
 
@@ -150,7 +150,7 @@ either side.
   works as a fallback/offline option and is untouched — only the *share*
   side and the *link* flow no longer involve a code.
 
-### 8. Near real-time sync across open devices (New, v3.7.0)
+### 8. Near real-time sync across open devices (New, v3.8.0)
 Per your request for WhatsApp/Telegram-style sync — a change on one device
 showing up on another automatically, without reopening anything.
 
@@ -184,3 +184,45 @@ near-instantly when you switch back to look.
 
 This needed no manifest/permission changes and no new Firestore rules (same
 `nexsion_backups/{uid}` document and rule from before already covers it).
+
+### 9. Fix for the stuck blank black screen (v3.8.0)
+Diagnosed from your screenshot + description ("sometimes black, hard reload
+doesn't help, sometimes even remove + Load unpacked is needed").
+
+**Most likely root cause:** none of the network calls in `js/cloudSync.js`
+had a timeout. A flaky network, captive portal, or a DNS hiccup can leave a
+`fetch()` pending forever — and since startup `await`s on these in sequence,
+the whole page just sits there indefinitely with nothing rendered. A normal
+reload doesn't help because it just recreates the same hung request if the
+network condition is still there; only removing and reloading the extension
+happened to work because that's disruptive enough to reset whatever was
+stuck.
+
+**Fix 1 — stop it at the source:** every fetch in `js/cloudSync.js`
+(sign-in, token refresh, cloud push/pull, share-link creation, the new
+realtime-sync check) now goes through `fetchWithTimeout()` — aborts and
+throws a clear error after 10s instead of hanging. A slow/dead network now
+surfaces as a visible error, not an infinite blank wait.
+
+**Fix 2 — a safety net regardless of cause:** `js/app.js` now has:
+- Global `error` / `unhandledrejection` listeners,
+- A try/catch around the entire startup sequence,
+- An 8-second watchdog timer for the case where something hangs without
+  throwing at all (the fetch timeout above should prevent this specific
+  case, but the watchdog covers anything else that might stall).
+
+Any of these now show a small "⚠️ NexSion ran into a problem loading —
+Reload" banner with a one-click fix, instead of a silent blank screen with no
+way to recover short of extensions-page surgery.
+
+**Fix 3 — your own suggestion, and you were right:** checked the website's
+`Providers.js` — it turned out `onAuthStateChanged` (fires when the website
+already has a persisted, signed-in session — as opposed to a fresh
+interactive sign-in click) was only updating the website's own display, and
+was NOT re-pushing that session into the extension. So if the extension's
+session ever died for any reason, having the website open and signed in
+didn't help at all, exactly as you suspected. Fixed: now any time the
+website confirms it has a valid session — on load, or when the tab regains
+focus — it re-pushes it to the extension too. A dead extension session now
+self-heals just by having the website open and signed in somewhere. See the
+website zip for this file.

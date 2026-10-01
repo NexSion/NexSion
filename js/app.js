@@ -100,6 +100,57 @@ function openModal(e) {
 function closeModal(e) {
   document.getElementById(e).classList.add("hidden")
 }
+
+// ---- Crash/stuck recovery -------------------------------------------------
+// Root problem this fixes: a thrown error during startup (or a network call
+// that hangs forever — see the fetchWithTimeout fix in cloudSync.js) used to
+// leave the page on a blank black screen with literally nothing visible and
+// no way to recover except going to chrome://extensions and reloading or
+// re-unpacking the extension by hand. Now: any uncaught error anywhere on
+// the page, OR startup simply not finishing within 8s, shows a small
+// recoverable banner instead — one click reloads the tab, no extensions-page
+// surgery needed.
+let startupSettled = !1;
+let recoveryBannerShown = !1;
+
+function showRecoveryBanner(reason) {
+  if (recoveryBannerShown) return;
+  recoveryBannerShown = !0;
+  console.error("[NexSion] Showing recovery banner:", reason);
+  const style = document.createElement("style");
+  style.textContent = `
+    #nexsionRecoveryBanner {
+      position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+      z-index: 99999; display: flex; align-items: center; gap: 14px;
+      background: #1a1014; border: 1px solid rgba(255,107,107,0.4);
+      color: #f5f5f5; padding: 14px 18px; border-radius: 12px;
+      font: 13.5px -apple-system, "Segoe UI", Roboto, sans-serif;
+      box-shadow: 0 14px 34px rgba(0,0,0,0.45); max-width: 92vw;
+    }
+    #nexsionRecoveryBanner button {
+      appearance: none; border: 0; border-radius: 8px; padding: 8px 14px;
+      font: inherit; font-weight: 700; cursor: pointer;
+      background: #3b9eff; color: #04101c; flex: none;
+    }
+  `;
+  document.head.appendChild(style);
+  const banner = document.createElement("div");
+  banner.id = "nexsionRecoveryBanner";
+  banner.innerHTML =
+    '<span>⚠️ NexSion ran into a problem loading. A reload usually fixes it.</span>';
+  const btn = document.createElement("button");
+  btn.textContent = "Reload";
+  btn.addEventListener("click", () => location.reload());
+  banner.appendChild(btn);
+  document.body.appendChild(banner);
+}
+
+window.addEventListener("error", e => {
+  showRecoveryBanner(e.error || e.message)
+});
+window.addEventListener("unhandledrejection", e => {
+  showRecoveryBanner(e.reason)
+});
 const confirmMessageEl = document.getElementById("confirmMessage"),
   confirmYesBtn = document.getElementById("confirmYesBtn"),
   confirmNoBtn = document.getElementById("confirmNoBtn");
@@ -2700,12 +2751,24 @@ document.addEventListener("keydown", e => {
     CloudSync.checkNow?.().catch(() => {}))
 }), window.addEventListener("pagehide", () => {
   CloudSync.stopRealtimeSync(), CloudSync.flushPendingSync().catch(() => {})
-}), async function() {
-  showBoardsSkeleton();
-  if (!await CloudSync.isSignedIn()) return showAuthGate(), void await renderAuth();
-  await refresh(), state.settings.performanceMode || spawnParticles(), await renderAuth(),
-    await maybeShowChangelog(), await maybeStartOnboarding(), CloudSync.pullLatest().then(e => {
-      e?.applied && refresh()
-    }).catch(e => console.warn("[NexSion] Background cloud pull failed:", e)), CloudSync
-    .startRealtimeSync(() => refresh())
+}), setTimeout(() => {
+  // Watchdog: covers the "hangs forever" case (e.g. a network call that never
+  // resolves) as opposed to the "throws an error" case already caught below —
+  // neither the sign-in gate nor the boards ever showing up within 8s means
+  // something is stuck, not just slow.
+  startupSettled || showRecoveryBanner("startup watchdog timeout")
+}, 8000), async function() {
+  try {
+    showBoardsSkeleton();
+    if (!await CloudSync.isSignedIn()) return startupSettled = !0, showAuthGate(), void await
+      renderAuth();
+    await refresh(), startupSettled = !0, state.settings.performanceMode || spawnParticles(),
+      await renderAuth(), await maybeShowChangelog(), await maybeStartOnboarding(), CloudSync
+      .pullLatest().then(e => {
+        e?.applied && refresh()
+      }).catch(e => console.warn("[NexSion] Background cloud pull failed:", e)), CloudSync
+      .startRealtimeSync(() => refresh())
+  } catch (e) {
+    startupSettled = !0, console.error("[NexSion] Startup failed:", e), showRecoveryBanner(e)
+  }
 }();

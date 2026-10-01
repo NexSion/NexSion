@@ -1,4 +1,4 @@
 {
-  "version": "3.6.0",
-  "notes": "- New: sharing is now fully link-based — no more codes to copy or paste, on either end\n- New: opening a shared link now shows a one-click \"Add to NexSion\" button; for a single board you pick which page to add it to (or create a new one), a shared page always becomes a new page automatically\n- Changed: the Share panel now shows a ready link immediately instead of a code, with WhatsApp/Telegram/native share all sending the link"
+  "version": "3.7.0",
+  "notes": "- New: near real-time sync — while NexSion is open on two devices signed into the same account, a change on one now shows up on the other within a few seconds automatically, no reopening needed\n- Improved: switching back to a NexSion tab now checks for changes immediately instead of waiting for the next scheduled check\n- Improved: the sync check now transfers only a small timestamp, not your full board data, so it stays fast and light even on a slow connection"
 }

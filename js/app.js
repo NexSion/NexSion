@@ -1374,7 +1374,8 @@ async function performSignIn(e) {
   try {
     const e = await Auth.signIn();
     toast(e.isNewAccount ? `Welcome, ${e.name}! Your boards will sync from here on.` :
-        `Welcome back, ${e.name}!`), await renderAuth(), await refresh(), e.isNewAccount &&
+        `Welcome back, ${e.name}!`), await renderAuth(), await refresh(), CloudSync
+      .startRealtimeSync(() => refresh()), e.isNewAccount &&
       await maybeStartOnboarding()
   } catch (t) {
     console.error(t), toast("Sign-in failed — please try again"), e && (authGateError
@@ -1389,8 +1390,8 @@ signInBtn.addEventListener("click", () => performSignIn(!1)), gateSignInBtn.addE
   "click", async () => {
     await showConfirm(
       "Signing out clears your boards and links from this device (they stay safe in your cloud account). Continue?",
-      "Sign Out") && (await Auth.signOut(), await Store.deleteAllLocalData(),
-      await renderAuth(), await refresh(), toast("Signed out"))
+      "Sign Out") && (CloudSync.stopRealtimeSync(), await Auth.signOut(), await Store
+      .deleteAllLocalData(), await renderAuth(), await refresh(), toast("Signed out"))
   });
 const openInNewTabToggle = document.getElementById("openInNewTabToggle"),
   performanceModeToggle = document.getElementById("performanceModeToggle"),
@@ -2691,15 +2692,20 @@ document.addEventListener("keydown", e => {
 }), document.addEventListener("visibilitychange", () => {
   const e = "hidden" === document.visibilityState;
   appEl.classList.toggle("tab-hidden", e), bgCanvasEl.classList.toggle("tab-hidden", e), e ? (
-      CloudSync.flushPendingSync().catch(() => {}), bgWallpaperVideo.pause?.()) : "block" ===
-    bgWallpaperVideo.style.display && bgWallpaperVideo.play?.().catch(() => {})
+      CloudSync.flushPendingSync().catch(() => {}), bgWallpaperVideo.pause?.()) : ("block" ===
+      bgWallpaperVideo.style.display && bgWallpaperVideo.play?.().catch(() => {}),
+    // Catch up right away instead of waiting out whatever's left of the
+    // current poll interval — this is what makes switching back to this
+    // tab feel instant after something changed on another device.
+    CloudSync.checkNow?.().catch(() => {}))
 }), window.addEventListener("pagehide", () => {
-  CloudSync.flushPendingSync().catch(() => {})
+  CloudSync.stopRealtimeSync(), CloudSync.flushPendingSync().catch(() => {})
 }), async function() {
   showBoardsSkeleton();
   if (!await CloudSync.isSignedIn()) return showAuthGate(), void await renderAuth();
   await refresh(), state.settings.performanceMode || spawnParticles(), await renderAuth(),
     await maybeShowChangelog(), await maybeStartOnboarding(), CloudSync.pullLatest().then(e => {
       e?.applied && refresh()
-    }).catch(e => console.warn("[NexSion] Background cloud pull failed:", e))
+    }).catch(e => console.warn("[NexSion] Background cloud pull failed:", e)), CloudSync
+    .startRealtimeSync(() => refresh())
 }();

@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.6.0)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.7.0)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.6.0)
+### 5. `background.js` — welcome redirect after install (New, v3.7.0)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.6.0, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.7.0, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.6.0`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.6.0`, and updates
+`manifest.json` now says `3.7.0`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.7.0`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +106,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.6.0)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.7.0)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -129,7 +129,7 @@ was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
 
-### 7. Link-only sharing, no code anywhere (New, v3.6.0)
+### 7. Link-only sharing, no code anywhere (New, v3.7.0)
 Per your request: sharing no longer involves any code to copy or paste, on
 either side.
 
@@ -149,3 +149,38 @@ either side.
 - The old "paste a code" import (Settings → "Import a shared page") still
   works as a fallback/offline option and is untouched — only the *share*
   side and the *link* flow no longer involve a code.
+
+### 8. Near real-time sync across open devices (New, v3.7.0)
+Per your request for WhatsApp/Telegram-style sync — a change on one device
+showing up on another automatically, without reopening anything.
+
+**Important trade-off to understand:** true zero-latency push (an open
+socket that pushes the instant something changes, like WhatsApp/Telegram
+actually use) needs either the full Firebase SDK or Firestore's
+gRPC-streaming "Listen" API. Neither fits this extension's current setup —
+no build/bundler step, and a strict `script-src 'self'` CSP that means every
+script must already be a plain file shipped in the extension, not something
+pulled in via a bundler step we don't have. Rebuilding on that foundation is
+a legitimate, much bigger project (adding a bundler, restructuring how the
+extension's scripts load, and likely moving sync data to Firebase Realtime
+Database, which — unlike Firestore — has a plain REST-based streaming
+endpoint simple enough to use without the SDK). I did not attempt that here
+to avoid shipping something half-working; happy to scope that properly as
+its own project if you want to go further than this.
+
+**What this version actually does, and why it's a reasonable middle ground:**
+While a NexSion tab is open and visible, `js/cloudSync.js` now checks a
+single small timestamp field on Firestore every ~6 seconds (`mask.fieldPaths`
+keeps this check lightweight — it never transfers your full board data just
+to check whether something changed) and pulls + refreshes the instant it
+sees another device's change. The interval backs off up to 60s on repeated
+failures (offline, rate limits) so it doesn't hammer Firestore or your
+battery, and resets to 6s the moment a check succeeds again. The check is
+skipped entirely while the tab isn't visible, and switching back to a
+NexSion tab triggers an immediate check instead of waiting out the
+interval — so in practice, with NexSion open on two devices signed into the
+same account, a change on one appears on the other within a few seconds, and
+near-instantly when you switch back to look.
+
+This needed no manifest/permission changes and no new Firestore rules (same
+`nexsion_backups/{uid}` document and rule from before already covers it).

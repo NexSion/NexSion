@@ -382,4 +382,87 @@ async function createShareLink(payload, title) {
   }
   return `https://nexsion.vercel.app/s/${shareId}`;
 }
+// ---- Realtime-feeling sync (fast, cheap polling while a tab is open) -----
+// True zero-latency push (like a websocket/WhatsApp) needs either the full
+// Firebase SDK or Firestore's gRPC-streaming Listen API — neither fits this
+// extension's no-bundler, strict script-src 'self' CSP setup without a much
+// bigger rewrite. This gets very close in practice: while a NexSion tab is
+// open and visible, it checks one small field every few seconds and pulls
+// immediately the moment another device changed something — so two open
+// devices end up feeling in sync within a few seconds, without hammering
+// Firestore or draining battery when the tab isn't even being looked at.
+const SYNC_POLL_BASE_MS = 6000;
+const SYNC_POLL_MAX_MS = 60000;
+let syncPollTimer = null;
+let syncPollDelay = SYNC_POLL_BASE_MS;
+let syncPollOnChange = null;
+
+async function getRemoteUpdatedAt(session) {
+  // mask.fieldPaths limits Firestore's response to just this one field,
+  // instead of transferring the entire (potentially large) boards/pages/
+  // items JSON blob just to check a timestamp.
+  const res = await fetch(
+    `${FIRESTORE_BASE}/nexsion_backups/${session.uid}?mask.fieldPaths=updatedAt`, {
+      headers: {
+        Authorization: `Bearer ${session.idToken}`
+      }
+    });
+  if (404 === res.status) return 0;
+  if (!res.ok) throw new Error("status " + res.status);
+  const doc = await res.json();
+  return Number(doc.fields?.updatedAt?.integerValue || 0);
+}
+
+async function syncPollTick() {
+  try {
+    const session = await getActiveSession();
+    if (!session) return;
+    const remoteUpdatedAt = await getRemoteUpdatedAt(session);
+    const localUpdatedAt = await getLocalUpdatedAt();
+    if (remoteUpdatedAt > localUpdatedAt) {
+      const {
+        applied
+      } = await pullFromCloud({
+        force: !1
+      });
+      if (applied && syncPollOnChange) syncPollOnChange();
+    }
+    syncPollDelay = SYNC_POLL_BASE_MS; // back to normal speed after a clean check
+  } catch (e) {
+    console.warn("[NexSion] Realtime sync check failed:", e);
+    // Back off on trouble (offline, rate limit, expired session) instead of
+    // retrying every 6s into the same failure — doubles up to a 60s ceiling,
+    // then resets to 6s again as soon as a check succeeds.
+    syncPollDelay = Math.min(SYNC_POLL_MAX_MS, syncPollDelay * 2);
+  }
+}
+
+/** Starts the fast-poll loop. onChange(), if given, fires only when a remote
+ *  change was actually detected and applied — e.g. to trigger a UI refresh. */
+function startRealtimeSync(onChange) {
+  syncPollOnChange = onChange || null;
+  stopRealtimeSync();
+  syncPollDelay = SYNC_POLL_BASE_MS;
+  const loop = () => {
+    syncPollTimer = setTimeout(async () => {
+      // Skip the network request entirely while the tab isn't visible —
+      // nothing to refresh on screen, and no point spending the battery/data.
+      if ("visible" === document.visibilityState) await syncPollTick();
+      loop();
+    }, syncPollDelay);
+  };
+  loop();
+}
+
+function stopRealtimeSync() {
+  clearTimeout(syncPollTimer);
+  syncPollTimer = null;
+}
+
+CloudSync.startRealtimeSync = startRealtimeSync;
+CloudSync.stopRealtimeSync = stopRealtimeSync;
+// For an immediate catch-up check right when a tab becomes visible again,
+// instead of waiting out whatever's left of the current poll interval.
+CloudSync.checkNow = syncPollTick;
+
 self.CloudSync = CloudSync;

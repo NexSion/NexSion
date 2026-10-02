@@ -169,6 +169,37 @@ async function reconcileDeletes(incomingSync, incomingLocal, snapshotUpdatedAt) 
   }
 }
 
+/** Counts board/item/page records across both storage areas of a backup object. */
+function countBackupRecords(backup) {
+  let count = 0;
+  for (const obj of [backup.sync || {}, backup.local || {}]) {
+    for (const key of Object.keys(obj)) {
+      if (isRecordKey(key)) count++;
+    }
+  }
+  return count;
+}
+
+/** Cheap existence check: does the cloud backup doc contain at least one record?
+ *  Only called from the empty-local safety guard below, so the extra full-doc
+ *  fetch only happens in that rare case, not on every normal push. */
+async function cloudBackupHasRecords(session) {
+  const res = await fetchWithTimeout(`${FIRESTORE_BASE}/nexsion_backups/${session.uid}`, {
+    headers: {
+      Authorization: `Bearer ${session.idToken}`
+    }
+  });
+  if (!res.ok) return !1;
+  const doc = await res.json(),
+    dataStr = doc.fields?.data?.stringValue;
+  if (!dataStr) return !1;
+  try {
+    return countBackupRecords(JSON.parse(dataStr)) > 0;
+  } catch {
+    return !1;
+  }
+}
+
 async function pushToCloud() {
   const session = await getActiveSession();
   if (!session) return;
@@ -179,8 +210,25 @@ async function pushToCloud() {
   // something Device A already deleted.
   await pullFromCloud().catch(e => console.warn("[NexSion] Pre-push pull failed:", e));
 
-  const backup = await fetchFullBackup(),
-    now = Date.now(),
+  const backup = await fetchFullBackup();
+
+  // Safety net: never silently replace a cloud backup that has real content
+  // with a local state that looks empty. This exact failure mode — local
+  // storage ending up empty/default for any reason, then a routine
+  // background push firing on top of it — has destroyed a real user's
+  // entire cloud backup once already (see the signIn() fix above for the
+  // specific cause that was fixed). If local looks suspiciously empty,
+  // double-check the cloud copy before ever overwriting it.
+  if (0 === countBackupRecords(backup)) {
+    const cloudLooksNonEmpty = await cloudBackupHasRecords(session).catch(() => !1);
+    if (cloudLooksNonEmpty) {
+      return void console.error(
+        "[NexSion] Refused to push — local data is empty but a cloud backup with content exists. Nothing was overwritten."
+        );
+    }
+  }
+
+  const now = Date.now(),
     body = {
       fields: {
         data: {
@@ -267,21 +315,48 @@ async function flushPendingSync() {
     .warn("[NexSion] Cloud sync flush error:", e)))
 }
 const CloudSync = {
+  // CRITICAL: do not restore the old "clear local data, then push if `applied`
+  // is false" logic here. That version cleared local data BEFORE confirming
+  // the pull actually worked, and treated "pull soft-failed" (hadDoc true,
+  // applied false — e.g. a bad response) the same as "brand new account, no
+  // backup yet" (hadDoc false) — pushing the just-cleared, now-empty local
+  // state over a real existing cloud backup and destroying it. That is
+  // exactly what happened to a real user's account. The fix below only ever
+  // clears-and-pushes when hadDoc is actually false, and fails the sign-in
+  // cleanly (touching nothing) if hadDoc is true but the pull didn't apply.
   async signIn(e) {
     await signInWithGoogleToken(e);
-    try {
-      await self.Store.clearBoardData()
-    } catch (e) {
-      console.warn("[NexSion] Couldn't clear local data before sign-in:", e)
-    }
     const {
       applied: o,
       hadDoc: t
     } = await pullFromCloud({
       force: !0
     });
-    return o || await pushToCloud(), {
-      isNewAccount: !t
+    if (!t) {
+      // Genuinely a new account: no cloud backup exists yet. Clear any local
+      // seed/anonymous data, then publish the (now-cleared) state as this
+      // account's first backup.
+      try {
+        await self.Store.clearBoardData()
+      } catch (e) {
+        console.warn("[NexSion] Couldn't clear local data before sign-in:", e)
+      }
+      await pushToCloud();
+      return {
+        isNewAccount: !0
+      }
+    }
+    if (!o) {
+      // A cloud backup exists, but retrieving it failed (bad response,
+      // timeout, parse error). Local data is untouched and nothing is
+      // pushed — fail the sign-in instead of guessing, so nothing gets
+      // silently overwritten.
+      throw new Error(
+        "Couldn't load your cloud backup — check your connection and try signing in again. Nothing on your account was changed."
+        )
+    }
+    return {
+      isNewAccount: !1
     }
   },
   async signOut() {

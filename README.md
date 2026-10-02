@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.0)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.1)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.8.0)
+### 5. `background.js` — welcome redirect after install (New, v3.8.1)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.8.0, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.8.1, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.8.0`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.8.0`, and updates
+`manifest.json` now says `3.8.1`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.8.1`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +106,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.0)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.1)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -129,7 +129,7 @@ was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
 
-### 7. Link-only sharing, no code anywhere (New, v3.8.0)
+### 7. Link-only sharing, no code anywhere (New, v3.8.1)
 Per your request: sharing no longer involves any code to copy or paste, on
 either side.
 
@@ -150,7 +150,7 @@ either side.
   works as a fallback/offline option and is untouched — only the *share*
   side and the *link* flow no longer involve a code.
 
-### 8. Near real-time sync across open devices (New, v3.8.0)
+### 8. Near real-time sync across open devices (New, v3.8.1)
 Per your request for WhatsApp/Telegram-style sync — a change on one device
 showing up on another automatically, without reopening anything.
 
@@ -185,7 +185,7 @@ near-instantly when you switch back to look.
 This needed no manifest/permission changes and no new Firestore rules (same
 `nexsion_backups/{uid}` document and rule from before already covers it).
 
-### 9. Fix for the stuck blank black screen (v3.8.0)
+### 9. Fix for the stuck blank black screen (v3.8.1)
 Diagnosed from your screenshot + description ("sometimes black, hard reload
 doesn't help, sometimes even remove + Load unpacked is needed").
 
@@ -226,3 +226,47 @@ website confirms it has a valid session — on load, or when the tab regains
 focus — it re-pushes it to the extension too. A dead extension session now
 self-heals just by having the website open and signed in somewhere. See the
 website zip for this file.
+
+### 10. CRITICAL: sign-in could overwrite your entire cloud backup (v3.8.1)
+A real user lost all their cloud data from this. Root cause, confirmed by
+tracing the exact code path:
+
+`CloudSync.signIn()` used to: (1) clear local data unconditionally, (2) try
+to pull the cloud backup, then (3) if `applied` came back false for ANY
+reason — including the cloud backup existing but the pull simply failing
+(bad response, hiccup, timeout) — push the just-cleared, now-empty local
+state to the cloud, **permanently overwriting the real backup**. The code
+only checked "did the pull apply," not "does a backup even exist" — so a
+pull that failed for an existing account was treated exactly like a brand
+new account with nothing to lose.
+
+This got worse combined with another existing mechanism: `scheduleSync()`
+bumps the local-updated timestamp to "now" the instant ANY local change
+happens (e.g. default boards getting reseeded after the clear) — so by the
+time anything tried to double-check against the cloud, local incorrectly
+looked "newer," reinforcing the overwrite.
+
+**Fixed, two layers:**
+1. `signIn()` now only clears-and-pushes when there is genuinely no cloud
+   backup yet (`hadDoc` false). If a backup exists but retrieving it failed,
+   sign-in now fails cleanly with an error — nothing is cleared, nothing is
+   pushed, both local and cloud stay exactly as they were. The person can
+   just try signing in again.
+2. `pushToCloud()` now independently refuses to push if local data looks
+   empty while the cloud backup has real content in it — a safety net
+   against this entire *class* of bug, not just this one specific path.
+
+**If you were affected and haven't recovered yet, in order of likelihood:**
+1. Any other device/browser where NexSion is installed and you have NOT
+   signed in again since this happened — open it, check Settings → the
+   cloud backup section, and use "Back up to the cloud" there to push the
+   good copy back up, overwriting the empty one.
+2. An exported backup file, if you ever used Settings → "Export Data" —
+   Settings → "Import Data" restores from it.
+3. Firebase Console → Firestore → check if Backups / point-in-time recovery
+   was ever enabled on the `nexsion-4f4e0` project (Firestore → Backups
+   tab) — if so, Firebase support can potentially restore the document from
+   before the overwrite.
+There is no way to recover this from inside the extension itself if none of
+the above apply — the overwrite is real and this fix only prevents it from
+happening again.

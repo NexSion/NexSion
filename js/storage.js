@@ -280,6 +280,21 @@ function notifyOverflow() {
 const Store = {
   uid,
   ensureSeeded,
+  // CRITICAL FIX: pullFromCloud() in cloudSync.js writes the entire boards/
+  // pages/items snapshot directly via raw chrome.storage.set() calls (it has
+  // to — it's replacing everything at once, not one record at a time like
+  // writeRecordSafe()/removeRecord() do), which bypasses the invalidation
+  // those wrappers normally provide. The chrome.storage.onChanged listener
+  // above is NOT a reliable substitute for a same-page write: there is a
+  // real race where this page's own next read (e.g. the refresh() called
+  // right after a pull/restore completes) can run before that listener has
+  // fired, serving the OLD cached bucket — which, if it was fetched before
+  // sign-in seeded defaults, means a successful cloud restore can appear to
+  // show default/empty boards even though the real data was written
+  // correctly to chrome.storage underneath. Exposed here so cloudSync.js can
+  // invalidate explicitly and immediately after writing, the same way
+  // importAllData() below already does for the same reason.
+  invalidateCache: invalidateBucketCache,
 
   async getPages() {
     const bucket = await getMergedBucket();

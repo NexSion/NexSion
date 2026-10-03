@@ -16,7 +16,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.1)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.2)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +74,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.8.1)
+### 5. `background.js` — welcome redirect after install (New, v3.8.2)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.8.1, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.8.2, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +96,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.8.1`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.8.1`, and updates
+`manifest.json` now says `3.8.2`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.8.2`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +106,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.1)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.2)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -129,7 +129,7 @@ was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
 
-### 7. Link-only sharing, no code anywhere (New, v3.8.1)
+### 7. Link-only sharing, no code anywhere (New, v3.8.2)
 Per your request: sharing no longer involves any code to copy or paste, on
 either side.
 
@@ -150,7 +150,7 @@ either side.
   works as a fallback/offline option and is untouched — only the *share*
   side and the *link* flow no longer involve a code.
 
-### 8. Near real-time sync across open devices (New, v3.8.1)
+### 8. Near real-time sync across open devices (New, v3.8.2)
 Per your request for WhatsApp/Telegram-style sync — a change on one device
 showing up on another automatically, without reopening anything.
 
@@ -185,7 +185,7 @@ near-instantly when you switch back to look.
 This needed no manifest/permission changes and no new Firestore rules (same
 `nexsion_backups/{uid}` document and rule from before already covers it).
 
-### 9. Fix for the stuck blank black screen (v3.8.1)
+### 9. Fix for the stuck blank black screen (v3.8.2)
 Diagnosed from your screenshot + description ("sometimes black, hard reload
 doesn't help, sometimes even remove + Load unpacked is needed").
 
@@ -227,7 +227,7 @@ focus — it re-pushes it to the extension too. A dead extension session now
 self-heals just by having the website open and signed in somewhere. See the
 website zip for this file.
 
-### 10. CRITICAL: sign-in could overwrite your entire cloud backup (v3.8.1)
+### 10. CRITICAL: sign-in could overwrite your entire cloud backup (v3.8.2)
 A real user lost all their cloud data from this. Root cause, confirmed by
 tracing the exact code path:
 
@@ -270,3 +270,27 @@ looked "newer," reinforcing the overwrite.
 There is no way to recover this from inside the extension itself if none of
 the above apply — the overwrite is real and this fix only prevents it from
 happening again.
+
+### 11. CRITICAL: a successful cloud restore could display as empty/default (v3.8.2)
+Reported as "data removed again even after the sign-in fix" — but tracing it
+down (with the user's actual Firestore document contents, confirmed intact
+and correct) showed this was a DIFFERENT bug from #10, and not data loss at
+all: `storage.js` keeps an in-memory cache of the merged storage bucket for
+performance (`getMergedBucket()`), invalidated either explicitly by
+storage.js's own write helpers, or via a `chrome.storage.onChanged` listener
+for writes from elsewhere. `cloudSync.js`'s `pullFromCloud()` writes the
+entire incoming snapshot directly via raw `chrome.storage.set()` calls (it
+has to — it's replacing everything, not one record at a time) — bypassing
+the explicit invalidation path. The `onChanged` listener should eventually
+catch up, but there's a real race: `refresh()` (called right after a
+restore/sign-in resolves) could run its reads before that listener fired,
+serving the stale cached bucket. Net effect: "Restored from the cloud"
+toast shows (pull genuinely succeeded, data is correctly in
+`chrome.storage`), but the screen shows stale/default boards anyway —
+looking exactly like the #10 data-loss bug from the outside, while actually
+being a display/cache bug with the real data safe underneath the whole
+time. Confirmed by noticing `storage.js`'s own `importAllData()` already
+explicitly invalidates this same cache for the same reason — `pullFromCloud()`
+was just missing the equivalent call. Fixed: `Store.invalidateCache` is now
+exposed from `storage.js`, and `pullFromCloud()` calls it immediately after
+writing, instead of relying solely on the async listener.

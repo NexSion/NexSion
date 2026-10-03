@@ -298,10 +298,20 @@ async function pullFromCloud({
   return await Promise.all([
     chrome.storage.sync.set(incoming.sync || {}),
     chrome.storage.local.set(incoming.local || {})
-  ]), await setLocalUpdatedAt(cloudUpdatedAt), {
-    applied: !0,
-    hadDoc: !0
-  }
+  ]), await setLocalUpdatedAt(cloudUpdatedAt),
+    // CRITICAL FIX: explicitly invalidate storage.js's in-memory bucket
+    // cache right now, rather than relying only on the async
+    // chrome.storage.onChanged listener to do it. There is a real race
+    // where a refresh() called immediately after this pull resolves (e.g.
+    // the "Restore from the cloud" button in Settings, or sign-in itself)
+    // can run before that listener has fired — serving stale/cached data
+    // and making a successful pull LOOK like it silently failed (toast
+    // says "Restored", but the boards shown are stale or default). See the
+    // comment on Store.invalidateCache in storage.js for the full story.
+    self.Store?.invalidateCache?.(), {
+      applied: !0,
+      hadDoc: !0
+    }
 }
 
 function scheduleSync() {

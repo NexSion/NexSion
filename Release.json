@@ -1,4 +1,4 @@
 {
-  "version": "3.8.1",
-  "notes": "- CRITICAL FIX: sign-in could, in rare cases, overwrite your entire cloud backup with empty/default data if the first sync check after signing in failed. If you were affected: do not sign in again until you've recovered your data from another device, an exported backup file, or Firebase support — update first, then see the extension README for recovery steps\n- Added a second safeguard that refuses to ever push near-empty local data over a cloud backup that has real content in it"
+  "version": "3.8.2",
+  "notes": "- CRITICAL FIX: restoring from the cloud (or signing in) could report success while actually showing stale or default boards, due to an internal cache not being cleared right away. Your cloud data was never at risk from this one — it was a display bug, not a data-loss bug — but it could look exactly like one. Fixed."
 }

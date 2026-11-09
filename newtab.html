@@ -3,9 +3,11 @@
 <head>
 <meta charset="UTF-8" />
 <title>NexSion</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="css/styles.css" />
+<link rel="stylesheet" href="css/glass.css" />
 </head>
 <body>
 
@@ -74,6 +76,9 @@
       </button>
       <button class="dock-btn" id="dockPrivacy" title="Toggle privacy blur" aria-label="Toggle privacy blur">
         <svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+      <button class="dock-btn hidden" id="dockAdmin" title="Admin" aria-label="Admin">
+        <svg viewBox="0 0 24 24"><path d="M12 3l8 3v5c0 5-3.4 8.8-8 10-4.6-1.2-8-5-8-10V6l8-3z"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>
       </button>
       <button class="dock-btn dock-settings" id="dockSettings" title="Settings & account" aria-label="Settings & account">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.9l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.9-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1-1.6 1.7 1.7 0 00-1.9.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.9 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.6-1 1.7 1.7 0 00-.3-1.9l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.9.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.9-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.9V9a1.7 1.7 0 001.5 1h.1a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg>
@@ -496,6 +501,52 @@
       </div>
     </div>
 
+    <!-- Admin panel — the button that opens this only exists for signed-in admins -->
+    <div class="modal-backdrop hidden" id="adminModal">
+      <div class="modal admin-modal">
+        <div class="modal-head">
+          <span>🛡 Admin Panel</span>
+          <button class="modal-close" id="closeAdminModal" aria-label="Close dialog">×</button>
+        </div>
+        <div class="admin-notice" id="adminNotice"></div>
+
+        <div class="admin-section">
+          <h4>Diagnostics</h4>
+          <div class="admin-kv-grid" id="adminDiagnostics"></div>
+          <div class="admin-actions" style="margin-top:12px;">
+            <button class="btn btn-cancel" id="adminCopyDiagnosticsBtn">Copy Diagnostics</button>
+            <button class="btn btn-cancel" id="adminCheckUpdateBtn">Check for Update</button>
+            <button class="btn btn-cancel" id="adminClearCachesBtn">Clear Caches</button>
+          </div>
+        </div>
+
+        <div class="admin-section">
+          <h4>Wallpaper Catalog</h4>
+          <p class="muted" style="font-size:12px;margin:0 0 10px;">Add, replace or remove wallpapers here. <strong>Publish</strong> downloads
+            <code>wallpapers.json</code> — upload it to the wallpaper host (same place the current catalog comes from) and every user gets the change.</p>
+          <div class="admin-row-list" id="adminWallpaperList"></div>
+          <div class="admin-actions" style="margin-top:12px;">
+            <button class="btn btn-primary" id="adminAddWallpaperBtn">Add Wallpaper</button>
+            <button class="btn btn-danger" id="adminResetWallpapersBtn">Reset to Default</button>
+          </div>
+          <div class="admin-actions" style="margin-top:10px;">
+            <button class="btn btn-cancel" id="adminPublishWallpapersBtn">Publish &amp; Download JSON</button>
+            <span class="muted" style="font-size:11.5px;" id="adminWallpaperStatus"></span>
+          </div>
+        </div>
+
+        <div class="admin-section">
+          <h4>Admins</h4>
+          <div class="admin-row-list" id="adminAdminsList"></div>
+          <div class="admin-input-row">
+            <input type="email" class="field-input" id="adminAddEmailInput" placeholder="someone@gmail.com" autocomplete="off" />
+            <button class="btn btn-primary" id="adminAddAdminBtn">Grant Admin</button>
+          </div>
+          <p class="muted" style="font-size:11.5px;margin:8px 0 0;" id="adminRegistryNote"></p>
+        </div>
+      </div>
+    </div>
+
     <!-- Wallpaper preview overlay -->
     <div class="modal-backdrop hidden" id="wallpaperPreviewModal">
       <div class="modal wallpaper-preview-box">
@@ -644,12 +695,17 @@
     </div>
   </div>
 
-  <script src="js/config.js"></script>
-  <script src="js/cloudSync.js"></script>
-  <script src="js/wallpaperDb.js"></script>
-  <script src="js/storage.js"></script>
-  <script src="js/auth.js"></script>
-  <script src="js/updater.js"></script>
-  <script src="js/app.js"></script>
+  <!-- all deferred: parse the document first, then run them in order — same
+       guarantees as before (order kept, DOM ready) with a slightly sooner
+       first paint. fx.js must stay LAST (it expects everything above). -->
+  <script defer src="js/config.js"></script>
+  <script defer src="js/cloudSync.js"></script>
+  <script defer src="js/wallpaperDb.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/auth.js"></script>
+  <script defer src="js/updater.js"></script>
+  <script defer src="js/admin.js"></script>
+  <script defer src="js/app.js"></script>
+  <script defer src="js/fx.js"></script>
 </body>
 </html>

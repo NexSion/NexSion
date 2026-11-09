@@ -471,9 +471,9 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 46vh;
-  overflow-y: auto;
-  overflow-x: hidden;
+  /* No height cap and no inner scrollbar: a board simply grows as links are
+     added, and the page itself scrolls instead. */
+  overflow: visible;
 }
 .item {
   display: flex;
@@ -1376,7 +1376,7 @@ html[data-theme="light"] *::-webkit-scrollbar-thumb:hover {
   min-height: 90px;
 }
 .widget-frame::-webkit-resizer { background: transparent; }
-.widget-frame.dragging { opacity: 0.85; box-shadow: 0 16px 40px rgba(0,0,0,0.4); z-index: 5; }
+.widget-frame.dragging { opacity: 0.6; box-shadow: 0 16px 40px rgba(0,0,0,0.4); z-index: 5; }
 .widget-frame-head {
   padding: 8px 12px;
   border-bottom: 1px solid var(--card-border);

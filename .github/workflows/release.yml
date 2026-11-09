@@ -48,6 +48,16 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Never ship a release that doesn't even parse: a syntax error in one file
+      # would break every installed copy, and self-updating makes that permanent.
+      - name: Sanity-check the extension before releasing
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); JSON.parse(require('fs').readFileSync('Release.json','utf8')); JSON.parse(require('fs').readFileSync('Update.json','utf8'))"
+          for f in background.js popup.js js/*.js; do
+            node --check "$f" || { echo "::error file=$f::Syntax error — release aborted"; exit 1; }
+          done
+
       # Update.json / Release.json are excluded from the zip on purpose: the
       # self-updater fetches them from raw.githubusercontent.com, never from
       # disk, and leaving them out means the zip's SHA-256 can be written into
@@ -58,7 +68,7 @@ jobs:
           mkdir -p dist
           zip -r "dist/NexSion_v${{ steps.v.outputs.version }}.zip" . \
             -x ".git/*" ".github/*" "dist/*" "*.md" "screenshots/*" "node_modules/*" \
-               "Update.json" "Release.json"
+               "Update.json" "Release.json" "updates.xml" "share-preview.html"
 
       - name: Compute zip checksum
         if: steps.check.outputs.exists == 'false'
@@ -111,4 +121,6 @@ jobs:
           git config user.email "actions@github.com"
           git add Release.json Update.json
           git diff --cached --quiet || git commit -m "chore: sync release metadata to v${{ steps.v.outputs.version }}"
+          # main may have moved while the release was building
+          git pull --rebase origin main || true
           git push

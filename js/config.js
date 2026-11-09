@@ -16,6 +16,15 @@ const NEXSION_CONFIG = {
   // Replaced at build time when $NEXSION_CLIENT_ID is set.
   WEB_CLIENT_ID: "__NEXSION_CLIENT_ID__",
 
+  /* Admin accounts (lowercase Gmail). Only a signed-in user whose Google email
+   * is in this list — or granted later through the admin panel itself — can
+   * even see the Admin button, let alone the panel. Everyone else never hears
+   * a word about it: the dock button simply doesn't exist for them. */
+  ADMIN_EMAILS: [
+    "arabiislam46ar@gmail.com",
+    "mr.arx.me@gmail.com",
+  ],
+
   OAUTH_SCOPES: [
     "openid",
     "https://www.googleapis.com/auth/userinfo.email",

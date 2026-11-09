@@ -1,19 +1,28 @@
 /* NexSion self-updater
  * -----------------------------------------------------------------------
  * Chrome deliberately does not let an extension write into its own
- * "Load unpacked" folder on its own — there is no API for that, by
- * design, for security reasons. The one legitimate way to get real
- * read/write access to an arbitrary folder on disk is the File System
- * Access API, and that always requires one explicit user gesture (a
- * folder picker) the first time. Once granted, Chrome remembers the
- * permission for that folder handle, so every update after that first
- * link is fully silent: fetch -> unzip -> write -> reload -> swap tab.
+ * "Load unpacked" folder on its own. The one legitimate way to get
+ * read/write access to an arbitrary folder is the File System Access API,
+ * which needs one explicit user gesture (a folder picker) the first time.
+ * After that every update is silent: fetch -> verify -> unzip -> write ->
+ * reload -> swap tab.
  *
- * Release info lives in two small JSON files in a public GitHub repo:
+ * Release info lives in two small JSON files in the public GitHub repo:
  *   Release.json -> { "version": "3.1.0", "notes": "- Fixed X\n- Added Y" }
- *   Update.json  -> { "latestVersion": "3.1.0", "zipUrl": "https://…/NexSion.zip" }
- * Both must be fetched via raw.githubusercontent.com — the normal
- * github.com/.../blob/... URL returns an HTML viewer page, not JSON.
+ *   Update.json  -> { "latestVersion": "3.1.0", "zipUrl": "https://…", "sha256": "…" }
+ * Both are fetched via raw.githubusercontent.com.
+ *
+ * v3.9.0 hardening
+ *   - an update is REFUSED unless Update.json carries a sha256 (it used to be
+ *     optional, which silently disabled the integrity check) and the zip URL
+ *     points at this project's own GitHub releases
+ *   - the zip's own manifest.json must be NexSion and match the announced
+ *     version before anything is written
+ *   - manifest.json is written LAST, so an interrupted install can't leave a
+ *     new manifest pointing at old code
+ *   - zip entries with path tricks (.., absolute paths, backslashes) are rejected
+ *   - only one install can run at a time; every request has a timeout
+ *   - IndexedDB connections are closed after use
  * -----------------------------------------------------------------------
  */
 
@@ -22,6 +31,8 @@ const UPDATER_STORE = "handles";
 const UPDATER_HANDLE_KEY = "updateFolder";
 const RELEASE_NOTES_URL = "https://raw.githubusercontent.com/NexSion/NexSion/main/Release.json";
 const UPDATE_CHECK_URL = "https://raw.githubusercontent.com/NexSion/NexSion/main/Update.json";
+const UPDATE_ZIP_URL_PREFIX = "https://github.com/NexSion/NexSion/releases/download/";
+let updaterInstalling = false;
 
 function openUpdaterDb() {
   return new Promise((resolve, reject) => {
@@ -30,56 +41,67 @@ function openUpdaterDb() {
       if (!req.result.objectStoreNames.contains(UPDATER_STORE)) req.result.createObjectStore(
         UPDATER_STORE);
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
   });
 }
 
-async function saveDirHandle(handle) {
+async function updaterDbRun(mode, op) {
   const db = await openUpdaterDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(UPDATER_STORE, "readwrite");
-    tx.objectStore(UPDATER_STORE).put(handle, UPDATER_HANDLE_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(UPDATER_STORE, mode);
+      let result;
+      const req = op(tx.objectStore(UPDATER_STORE));
+      if (req) req.onsuccess = () => {
+        result = req.result;
+      };
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Update-folder transaction aborted"));
+    });
+  } finally {
+    db.close();
+  }
 }
 
-async function loadDirHandle() {
-  const db = await openUpdaterDb();
-  return new Promise((resolve, reject) => {
-    const req = db.transaction(UPDATER_STORE, "readonly").objectStore(UPDATER_STORE).get(
-      UPDATER_HANDLE_KEY);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
-}
+const saveDirHandle = handle => updaterDbRun("readwrite", s => s.put(handle, UPDATER_HANDLE_KEY));
+const loadDirHandle = () => updaterDbRun("readonly", s => s.get(UPDATER_HANDLE_KEY)).then(r => r ||
+  null);
+const clearDirHandle = () => updaterDbRun("readwrite", s => s.delete(UPDATER_HANDLE_KEY));
 
-async function clearDirHandle() {
-  const db = await openUpdaterDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(UPDATER_STORE, "readwrite");
-    tx.objectStore(UPDATER_STORE).delete(UPDATER_HANDLE_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+async function updaterFetch(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...options,
+      signal: controller.signal
+    });
+  } catch (e) {
+    throw "AbortError" === e.name ? new Error("The update server took too long to answer.") : e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Must be called directly inside a click handler — browsers require a user gesture. */
 async function linkUpdateFolder() {
-  if (!window.showDirectoryPicker) {
+  if (!self.showDirectoryPicker) {
     throw new Error(
       "This Chrome version doesn't support the File System Access API needed for auto-update. Please update Chrome."
-      );
+    );
   }
-  const handle = await window.showDirectoryPicker({
+  const handle = await self.showDirectoryPicker({
     id: "nexsion-update-folder",
     mode: "readwrite",
-    // Browsers deliberately don't expose (or let a page preset) the OS path an
-    // unpacked extension was loaded from — no API can jump the picker straight
-    // to that folder. "downloads" is the closest safe default, since that's
-    // usually where the downloaded zip was extracted. After the first pick,
-    // the "id" above makes Chrome remember and reopen the same folder anyway.
+    // Browsers don't expose the OS path an unpacked extension was loaded from.
+    // "downloads" is the closest safe default; after the first pick the "id"
+    // above makes Chrome reopen the same folder anyway.
     startIn: "downloads"
   });
   let manifestHandle;
@@ -88,7 +110,7 @@ async function linkUpdateFolder() {
   } catch {
     throw new Error(
       'That folder has no manifest.json in it — pick the exact folder you used for "Load unpacked".'
-      );
+    );
   }
   let manifestData;
   try {
@@ -123,15 +145,12 @@ async function getVerifiedDirHandle() {
 
 /**
  * Background-safe permission check — NEVER calls requestPermission(), since that
- * needs a user gesture and would silently fail/throw from a service-worker alarm
- * with no window attached. Used to decide whether a fully-silent auto-update is
- * possible right now; if this returns false we fall back to a notification
- * instead of attempting (and failing) a silent install.
+ * needs a user gesture and would silently fail from a service-worker alarm.
  */
 async function hasSilentWritePermission() {
-  const handle = await loadDirHandle();
-  if (!handle) return false;
   try {
+    const handle = await loadDirHandle();
+    if (!handle) return false;
     return (await handle.queryPermission({
       mode: "readwrite"
     })) === "granted";
@@ -141,16 +160,19 @@ async function hasSilentWritePermission() {
 }
 
 async function fetchReleaseNotes() {
-  const res = await fetch(RELEASE_NOTES_URL + "?t=" + Date.now(), {
+  const res = await updaterFetch(RELEASE_NOTES_URL + "?t=" + Date.now(), {
     cache: "no-store"
   });
   if (!res.ok) throw new Error("Couldn't reach the release notes (status " + res.status + ").");
   return res.json();
 }
 
+/** Returns <0, 0, >0. Anything that isn't a plain dotted number is treated as "unknown" (0). */
 function compareVersions(a, b) {
-  const pa = String(a).split(".").map(Number),
-    pb = String(b).split(".").map(Number);
+  const parse = v => String(v).split(".").map(n => /^\d+$/.test(n) ? Number(n) : NaN);
+  const pa = parse(a),
+    pb = parse(b);
+  if (pa.some(Number.isNaN) || pb.some(Number.isNaN)) return 0;
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const x = pa[i] || 0,
       y = pb[i] || 0;
@@ -159,40 +181,44 @@ function compareVersions(a, b) {
   return 0;
 }
 
-/** Hex-encoded SHA-256 of an ArrayBuffer — used to verify a downloaded update ZIP
- * against the sha256 published in Update.json before it's ever extracted or
- * written to disk. */
+/** Hex-encoded SHA-256 of an ArrayBuffer. */
 async function sha256Hex(buffer) {
   const digest = await crypto.subtle.digest("SHA-256", buffer);
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
 async function checkForUpdate() {
-  const res = await fetch(UPDATE_CHECK_URL + "?t=" + Date.now(), {
+  const res = await updaterFetch(UPDATE_CHECK_URL + "?t=" + Date.now(), {
     cache: "no-store"
   });
   if (!res.ok) throw new Error("Couldn't reach the update server (status " + res.status + ").");
   const data = await res.json();
   const current = chrome.runtime.getManifest().version;
+  const latest = typeof data.latestVersion === "string" ? data.latestVersion : "";
   return {
     current,
-    latest: data.latestVersion,
-    available: compareVersions(data.latestVersion, current) > 0,
+    latest,
+    available: !!latest && compareVersions(latest, current) > 0,
     zipUrl: data.zipUrl,
-    sha256: data.sha256 || null,
-    notes: data.notes || ""
+    sha256: typeof data.sha256 === "string" ? data.sha256 : null,
+    notes: typeof data.notes === "string" ? data.notes : ""
   };
 }
 
 /* ---------------- minimal in-browser ZIP reader ----------------
  * Reads a ZIP's central directory and inflates each entry using the
- * browser's native DecompressionStream("deflate-raw") — no third
- * party library needed, which also keeps this safe under our strict
- * extension_pages CSP (script-src 'self').
+ * browser's native DecompressionStream("deflate-raw") — no third-party
+ * library, which also keeps this safe under our strict CSP.
  */
+function isSafeZipPath(name) {
+  if (!name || name.includes("\\") || name.startsWith("/") || /^[a-zA-Z]:/.test(name)) return false;
+  return name.split("/").every(part => part !== ".." && part !== ".");
+}
+
 async function unzip(arrayBuffer) {
   const view = new DataView(arrayBuffer);
   const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.length < 22) throw new Error("Not a valid ZIP file.");
 
   let eocdOffset = -1;
   const searchFloor = Math.max(0, bytes.length - 22 - 65535);
@@ -218,7 +244,9 @@ async function unzip(arrayBuffer) {
     const extraLen = view.getUint16(cdOffset + 30, true);
     const commentLen = view.getUint16(cdOffset + 32, true);
     const localHeaderOffset = view.getUint32(cdOffset + 42, true);
-    const name = new TextDecoder().decode(bytes.slice(cdOffset + 46, cdOffset + 46 + nameLen));
+    // Some zip tools prefix entries with "./" — harmless, so normalise it away.
+    const name = new TextDecoder().decode(bytes.slice(cdOffset + 46, cdOffset + 46 + nameLen))
+      .replace(/^(\.\/)+/, "");
     entries.push({
       name,
       compressionMethod,
@@ -231,6 +259,8 @@ async function unzip(arrayBuffer) {
   const files = [];
   for (const entry of entries) {
     if (entry.name.endsWith("/")) continue; // directory entry, no data to write
+    if (!isSafeZipPath(entry.name)) throw new Error("The update contains an unsafe file path (" +
+      entry.name + ") — installation stopped.");
     const lh = entry.localHeaderOffset;
     if (view.getUint32(lh, true) !== 0x04034b50) throw new Error("Corrupt ZIP local header for " +
       entry.name);
@@ -271,7 +301,11 @@ function stripTopFolder(files) {
 }
 
 async function writeFilesToDir(dirHandle, files) {
-  for (const file of files) {
+  // manifest.json goes last: if anything fails midway, the old manifest (and
+  // therefore the old, self-consistent version number) is still in place.
+  const ordered = [...files.filter(f => f.name !== "manifest.json"), ...files.filter(f => f.name ===
+    "manifest.json")];
+  for (const file of ordered) {
     if (!file.name) continue;
     const parts = file.name.split("/").filter(Boolean);
     const fileName = parts.pop();
@@ -289,67 +323,84 @@ async function writeFilesToDir(dirHandle, files) {
 }
 
 /**
- * Downloads, extracts, and installs an update in place, then hands off
- * to background.js to reload the extension and swap the current tab
- * for a fresh one running the new code.
+ * Downloads, verifies, extracts and installs an update in place, then hands
+ * off to background.js to reload the extension and swap the current tab.
  * onProgress(stage) gets short status strings for UI feedback.
- * expectedSha256, when provided (from Update.json), is verified against the
- * downloaded ZIP's own SHA-256 before anything is extracted or written to
- * disk — see the security note below.
+ * expectedSha256 (from Update.json) is REQUIRED; expectedVersion, when given,
+ * must match the zip's own manifest.
  */
-async function installUpdate(zipUrl, onProgress, expectedSha256) {
-  const dirHandle = await getVerifiedDirHandle();
-  if (!dirHandle) throw new Error(
-    "Update folder isn't linked (or permission was revoked) — link it again first.");
+async function installUpdate(zipUrl, onProgress, expectedSha256, expectedVersion) {
+  if (updaterInstalling) throw new Error("An update is already being installed.");
+  updaterInstalling = true;
+  try {
+    if (typeof zipUrl !== "string" || !zipUrl.startsWith(UPDATE_ZIP_URL_PREFIX)) {
+      throw new Error("The update points somewhere unexpected — installation stopped.");
+    }
+    if (!/^[0-9a-f]{64}$/i.test(String(expectedSha256 || ""))) {
+      throw new Error(
+        "This update has no integrity checksum published — installation stopped for your safety.");
+    }
 
-  onProgress?.("Downloading update…");
-  const res = await fetch(zipUrl, {
-    cache: "no-store"
-  });
-  if (!res.ok) throw new Error("Download failed (status " + res.status + ").");
-  const buffer = await res.arrayBuffer();
+    const dirHandle = await getVerifiedDirHandle();
+    if (!dirHandle) throw new Error(
+      "Update folder isn't linked (or permission was revoked) — link it again first.");
 
-  // Security: verify the downloaded ZIP's integrity before it's ever extracted or
-  // written to disk, if Update.json published a sha256 for this release. Guards
-  // against a tampered zipUrl target or a compromised release asset being
-  // silently installed with write access to the user's live extension folder.
-  if (expectedSha256) {
+    onProgress?.("Downloading update…");
+    const res = await updaterFetch(zipUrl, {
+      cache: "no-store"
+    }, 120000);
+    if (!res.ok) throw new Error("Download failed (status " + res.status + ").");
+    const buffer = await res.arrayBuffer();
+
     onProgress?.("Verifying update…");
     const actualSha256 = await sha256Hex(buffer);
     if (actualSha256.toLowerCase() !== String(expectedSha256).toLowerCase()) {
       throw new Error(
         "Update failed a security check (checksum mismatch) — installation stopped. " +
-        "Please try again later or report this."
+        "Please try again later or report this.");
+    }
+
+    onProgress?.("Extracting files…");
+    let files = await unzip(buffer);
+    files = stripTopFolder(files);
+    const manifestFile = files.find(f => f.name === "manifest.json");
+    if (!manifestFile) {
+      throw new Error(
+        "That ZIP doesn't have a manifest.json at its root — check the release ZIP's folder structure."
       );
     }
-  }
-
-  onProgress?.("Extracting files…");
-  let files = await unzip(buffer);
-  files = stripTopFolder(files);
-  if (!files.some(f => f.name === "manifest.json")) {
-    throw new Error(
-      "That ZIP doesn't have a manifest.json at its root — check the release ZIP's folder structure."
+    let newManifest;
+    try {
+      newManifest = JSON.parse(new TextDecoder().decode(manifestFile.data));
+    } catch {
+      throw new Error("The update's manifest.json is unreadable — installation stopped.");
+    }
+    if (newManifest.name !== "NexSion") throw new Error(
+      "The update isn't a NexSion package — installation stopped.");
+    if (expectedVersion && newManifest.version !== expectedVersion) {
+      throw new Error(
+        `The update contains v${newManifest.version} but v${expectedVersion} was announced — installation stopped.`
       );
+    }
+    if (compareVersions(newManifest.version, chrome.runtime.getManifest().version) <= 0) {
+      throw new Error("That package isn't newer than what you already have — installation stopped.");
+    }
+
+    onProgress?.("Installing…");
+    await writeFilesToDir(dirHandle, files);
+
+    onProgress?.("Restarting NexSion…");
+    await chrome.storage.local.set({
+      nexsion_pending_changelog: true
+    });
+    // Hand off to background.js to find every open NexSion tab and reload the
+    // extension. Works the same from a click or from the silent auto-update.
+    await chrome.runtime.sendMessage({
+      type: "nexsion-finish-update"
+    }).catch(() => {});
+  } finally {
+    updaterInstalling = false;
   }
-
-  onProgress?.("Installing…");
-  await writeFilesToDir(dirHandle, files);
-
-  onProgress?.("Restarting NexSion…");
-  await chrome.storage.local.set({
-    nexsion_pending_changelog: true
-  });
-  // Hand off to background.js to find every open NexSion tab (not just "whichever
-  // tab happens to be active right now" — that was wrong when an install was
-  // triggered from a background/auto-update context, or from a window that
-  // wasn't the one showing NexSion) and reload the extension. This works the
-  // same way whether installUpdate() was called from a foreground click or
-  // from the background service worker's own silent auto-update path, since
-  // a service worker can message its own onMessage listeners.
-  await chrome.runtime.sendMessage({
-    type: "nexsion-finish-update"
-  }).catch(() => {});
 }
 
 self.NexSionUpdater = {

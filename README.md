@@ -1,3 +1,95 @@
+# NexSion v3.10.1 — calmer glass, lighter rendering
+
+Feedback on 3.10.0: gradients clashed with the wallpaper vibe, it looked busy, and a "problem loading" banner
+showed up on working pages. Changes:
+
+- **Tonal colour only.** Gradients now go from the accent to a deeper shade of the *same* accent. The wallpaper-derived
+  "secondary" colour (which is what clashed — e.g. teal on a red theme) is no longer used for UI gradients.
+- **Neutral glass.** Dark tint + a faint top light + hairline rim; no accent-tinted sheen, no animated aurora, no
+  parallax, no grain blend, no `filter` inside animations. Header has a faint scrim and a solid brand title so it
+  stays readable over bright wallpapers.
+- **Lighter to draw.** Blur 26px → 16px, no `brightness`/heavy `saturate`, smaller tilt (≈3°), shorter animations.
+  `js/fx.js` also **measures the frame rate** (~60 visible frames after load); under ~25 fps it adds `.fx-lite`
+  (flat look: 6px blur, no tilt/entrance animation) and remembers that for a week. Override from DevTools:
+  `localStorage.nexsion_fx_force = "full" | "lite"`.
+- **Recovery banner** (`app.js`): only shown when nothing usable is on screen (no boards, no sign-in card), the startup
+  watchdog is 10s instead of 8s, and the banner now prints the underlying error so a screenshot is enough to debug.
+  If it still appears on a working page, open DevTools (F12) → Console and look for "[NexSion] Runtime error".
+
+---
+
+# NexSion v3.10.0 — "Aurora Glass" UI
+
+A visual redesign that sits **on top of** the existing styles, so nothing structural changed:
+
+- `css/glass.css` (new, loaded after `styles.css`) — the whole look: frosted-glass surfaces (translucent gradient
+  fill + 26px blur/saturation + a gradient rim lit from the top-left + a cursor-following highlight), layered
+  shadows that move opposite to the tilt, an aurora-and-grain background with mouse parallax, 3D entrance and
+  dialog animations, redesigned dock/pills/dialogs/toggles/buttons/fields/toasts/sign-in screen, light + dark.
+- `js/fx.js` (new, optional) — board/sign-in tilt + specular highlight, background parallax, magnetic dock +
+  tooltips, the sliding page indicator, and `--on-accent` (readable text on any accent colour).
+- `popup.html` restyled to match.
+- Layout fix: the widgets row used to sit *beside* the boards (flex row), so widgets covered them. Since v3.11.0
+  boards keep their own centred layout (with 280px columns and a 302px step — `computeColumnCount()` ignores
+  widgets entirely) while the widgets live in a free-space zone overlaying the left gutter, clamped by
+  `recalcWidgetsBarSize()` / `clampWidgetsToZone()` in `app.js`.
+- Everything stands down in **Performance Mode** and with `prefers-reduced-motion`. To go back to the old look,
+  remove the `glass.css` `<link>` and `fx.js` `<script>` from `newtab.html`.
+- Found while testing: an observer in fx.js re-triggered itself (`classList.add` on an existing class still
+  queues a mutation record) — fixed before release.
+
+---
+
+# NexSion v3.9.0 — hidden-bug audit
+
+A full read-through of every file, then fixes verified in a real Chromium with the extension loaded
+(storage layer, cloud sync against a mock Firebase, UI, service worker, website bridge, updater).
+Most of the bugs below were reproduced on 3.8.1 first (and the fixes re-tested); a few were found by reading the code.
+
+**Data loss / security (the important ones)**
+- **Sign-in could still overwrite a real cloud backup.** `Auth.signIn` swallowed the error that `CloudSync.signIn`
+  deliberately throws when the backup can't be read, leaving a saved cloud session next to local seed data — the next
+  edit then uploaded over the real backup. Sign-in now fails cleanly (session cleared, nothing uploaded).
+- **Signing in with a brand-new Google account wiped the boards already on the device.** They now become that
+  account's first backup. Switching to a *different* account snapshots + clears the previous account's data first
+  (`lb_pre_switch_backup_v1`) instead of mixing the two.
+- **Bulk delete + Undo lost items.** Parallel deletes raced on the trash list (30 deleted → 1 recoverable).
+  Deletes/restores are now batched and serialised; trash keeps ≥ 100.
+- **Dragging an item to another board silently did nothing** when its new position number equalled the old one.
+- **A cloud pull deleted boards you had just created — and older boards too** (boards/pages had no `createdAt`) and uploaded junk: update
+  state, weather location, tokens, device-only settings, old safety copies. Backups now contain user data only;
+  records of unknown age are never deleted by a pull; an empty snapshot can never delete anything.
+- **A network blip signed you out of sync** (any refresh failure cleared the session). Only a definitive
+  "token dead" answer does now. A persistent *dirty flag* + 10-minute background alarm + retry-with-backoff means a
+  change can no longer be left un-uploaded because a tab closed or the worker died.
+- **Sign-out wiped the device before the last edits were uploaded**; **Delete Account reported success when it failed**.
+- **Backup import accepted anything** (it could inject a Firebase session or `javascript:` links). It is now
+  validated, whitelisted, really *replaces* the data and keeps a safety copy (`lb_pre_import_backup_v1`).
+- Share/website imports only accept plain http(s) links; share codes can't decompress into a zip bomb;
+  `share-preview.html` could be XSS'd through a crafted URL; website session bridge validates what it is handed
+  and refuses a different account than the one this browser belongs to.
+- **Updater:** refuses releases without a SHA-256, foreign zip URLs, zips whose own manifest isn't NexSion at the
+  announced version, and path-traversal entries; writes `manifest.json` last.
+
+**Everyday bugs**
+- Reminders shifted by your UTC offset each time they were edited; removed reminders still fired; reminders were
+  lost on restart/update (now reconciled in the background; missed ones are announced).
+- Popup said "Saved ✓" even when nothing was saved; quick-save saved `chrome-extension://` pages and duplicates.
+- A blank page with no sign-in button after a session expired; false "problem loading" banner on harmless warnings.
+- Escape on a confirm dialog left its handler armed (a later "Yes" re-ran the old action).
+- Widgets could persist a 0×0 layout (invisible forever) and could write to sync + cloud on refresh.
+- Wallpaper chosen from the gallery on one device didn't appear on another.
+- Context-menu rebuilds raced; legacy wallpaper migration could delete the wallpaper; failed sync deletes were
+  swallowed (records came back); `storage.sync` writes weren't batched (150 imports = 150 writes before, 4 now).
+- Orders collided after deletes; settings could get stuck on a stale device-local copy.
+
+**Not changed (by design / needs the Firebase console):** sync is still whole-snapshot last-writer-wins, so
+editing on two devices at the same moment keeps the newer snapshot. Recommended Firestore rule for
+`nexsion_shares`: `allow get: if true; allow list: if false; allow create: if request.auth != null;
+allow delete: if request.auth != null && resource.data.ownerUid == request.auth.uid;`
+
+---
+
 # NexSion — security & reliability fixes
 
 These files were pulled live from `NexSion/NexSion` on GitHub, patched, and are
@@ -16,7 +108,7 @@ confirmed by reading the actual source.
 ```
 .github/workflows/release.yml -> same path      (overwrite)
 Release.json           -> /Release.json          (overwrite)
-manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.2)
+manifest.json          -> /manifest.json         (overwrite; version bumped to 3.8.1)
 js/cloudSync.js         -> /js/cloudSync.js        (overwrite)
 js/updater.js            -> /js/updater.js          (overwrite)
 background.js            -> /background.js          (overwrite)
@@ -74,10 +166,10 @@ The "Don't have NexSion yet? Get it here" link pointed at
 `github.com/nexerisltd/NexSion` (an old org/account) instead of
 `github.com/NexSion/NexSion`. Fixed.
 
-### 5. `background.js` — welcome redirect after install (New, v3.8.2)
+### 5. `background.js` — welcome redirect after install (New, v3.8.1)
 On a fresh install (`reason === "install"` only — updates and reloads don't
 trigger it) the extension opens `https://nexsion.vercel.app/welcome?src=install`.
-Deploy the website part (see the website zip) BEFORE releasing 3.8.2, otherwise
+Deploy the website part (see the website zip) BEFORE releasing 3.8.1, otherwise
 new installs land on a 404.
 
 ## Not included (out of scope for this pass, but worth knowing)
@@ -96,8 +188,8 @@ new installs land on a 404.
 
 ## Releasing (automatic)
 
-`manifest.json` now says `3.8.2`, so pushing these files triggers the release
-workflow: it zips the extension, publishes GitHub Release `v3.8.2`, and updates
+`manifest.json` now says `3.8.1`, so pushing these files triggers the release
+workflow: it zips the extension, publishes GitHub Release `v3.8.1`, and updates
 `Update.json` (now including the zip's `sha256`, which activates the updater
 check above). The website's "Get NexSion" button goes to `/api/download`, which
 always redirects to the newest release zip (cached up to ~5 minutes) — no
@@ -106,7 +198,7 @@ website change or manual link needed.
 For every future release: edit `notes` in `Release.json`, bump `version` in
 `manifest.json`, push. A push that doesn't change the version does nothing.
 
-### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.2)
+### 6. Onboarding folder-link nudge + website deep-link (New, v3.8.1)
 - `js/app.js`: right after the in-extension onboarding tour finishes, if the
   update folder isn't linked yet, NexSion now shows a toast and opens
   Settings → Updates automatically — instead of leaving it to be discovered
@@ -129,7 +221,7 @@ was never set. See the website zip's README for the exact rule to paste into
 the Firebase Console — this is NOT a file in either repo, so it has to be
 done by hand there.
 
-### 7. Link-only sharing, no code anywhere (New, v3.8.2)
+### 7. Link-only sharing, no code anywhere (New, v3.8.1)
 Per your request: sharing no longer involves any code to copy or paste, on
 either side.
 
@@ -150,7 +242,7 @@ either side.
   works as a fallback/offline option and is untouched — only the *share*
   side and the *link* flow no longer involve a code.
 
-### 8. Near real-time sync across open devices (New, v3.8.2)
+### 8. Near real-time sync across open devices (New, v3.8.1)
 Per your request for WhatsApp/Telegram-style sync — a change on one device
 showing up on another automatically, without reopening anything.
 
@@ -185,7 +277,7 @@ near-instantly when you switch back to look.
 This needed no manifest/permission changes and no new Firestore rules (same
 `nexsion_backups/{uid}` document and rule from before already covers it).
 
-### 9. Fix for the stuck blank black screen (v3.8.2)
+### 9. Fix for the stuck blank black screen (v3.8.1)
 Diagnosed from your screenshot + description ("sometimes black, hard reload
 doesn't help, sometimes even remove + Load unpacked is needed").
 
@@ -227,7 +319,7 @@ focus — it re-pushes it to the extension too. A dead extension session now
 self-heals just by having the website open and signed in somewhere. See the
 website zip for this file.
 
-### 10. CRITICAL: sign-in could overwrite your entire cloud backup (v3.8.2)
+### 10. CRITICAL: sign-in could overwrite your entire cloud backup (v3.8.1)
 A real user lost all their cloud data from this. Root cause, confirmed by
 tracing the exact code path:
 
@@ -270,27 +362,3 @@ looked "newer," reinforcing the overwrite.
 There is no way to recover this from inside the extension itself if none of
 the above apply — the overwrite is real and this fix only prevents it from
 happening again.
-
-### 11. CRITICAL: a successful cloud restore could display as empty/default (v3.8.2)
-Reported as "data removed again even after the sign-in fix" — but tracing it
-down (with the user's actual Firestore document contents, confirmed intact
-and correct) showed this was a DIFFERENT bug from #10, and not data loss at
-all: `storage.js` keeps an in-memory cache of the merged storage bucket for
-performance (`getMergedBucket()`), invalidated either explicitly by
-storage.js's own write helpers, or via a `chrome.storage.onChanged` listener
-for writes from elsewhere. `cloudSync.js`'s `pullFromCloud()` writes the
-entire incoming snapshot directly via raw `chrome.storage.set()` calls (it
-has to — it's replacing everything, not one record at a time) — bypassing
-the explicit invalidation path. The `onChanged` listener should eventually
-catch up, but there's a real race: `refresh()` (called right after a
-restore/sign-in resolves) could run its reads before that listener fired,
-serving the stale cached bucket. Net effect: "Restored from the cloud"
-toast shows (pull genuinely succeeded, data is correctly in
-`chrome.storage`), but the screen shows stale/default boards anyway —
-looking exactly like the #10 data-loss bug from the outside, while actually
-being a display/cache bug with the real data safe underneath the whole
-time. Confirmed by noticing `storage.js`'s own `importAllData()` already
-explicitly invalidates this same cache for the same reason — `pullFromCloud()`
-was just missing the equivalent call. Fixed: `Store.invalidateCache` is now
-exposed from `storage.js`, and `pullFromCloud()` calls it immediately after
-writing, instead of relying solely on the async listener.

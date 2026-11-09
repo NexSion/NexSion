@@ -1,64 +1,80 @@
 const WEB_CLIENT_ID = self.NEXSION_CONFIG.WEB_CLIENT_ID,
   OAUTH_SCOPES = self.NEXSION_CONFIG.OAUTH_SCOPES;
+
+function authRandomState() {
+  const a = new Uint8Array(16);
+  crypto.getRandomValues(a);
+  return Array.from(a, b => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function getGoogleTokenWithPicker() {
-  const e = chrome.identity.getRedirectURL(),
-    t =
-    `https://accounts.google.com/o/oauth2/auth?client_id=${encodeURIComponent(WEB_CLIENT_ID)}&response_type=token&redirect_uri=${encodeURIComponent(e)}&scope=${encodeURIComponent(OAUTH_SCOPES)}&prompt=select_account`,
-    o = await new Promise((e, o) => {
+  const redirect = chrome.identity.getRedirectURL(),
+    state = authRandomState(),
+    url =
+    `https://accounts.google.com/o/oauth2/auth?client_id=${encodeURIComponent(WEB_CLIENT_ID)}&response_type=token&redirect_uri=${encodeURIComponent(redirect)}&scope=${encodeURIComponent(OAUTH_SCOPES)}&state=${state}&prompt=select_account`,
+    responseUrl = await new Promise((resolve, reject) => {
       chrome.identity.launchWebAuthFlow({
-        url: t,
-        interactive: !0
-      }, t => {
-        !chrome.runtime.lastError && t ? e(t) : o(chrome.runtime.lastError || new Error(
-          "Sign-in was cancelled"))
-      })
+        url,
+        interactive: true
+      }, r => {
+        !chrome.runtime.lastError && r ? resolve(r) : reject(chrome.runtime.lastError || new Error(
+          "Sign-in was cancelled"));
+      });
     }),
-    n = new URLSearchParams(o.split("#")[1] || "").get("access_token");
-  if (!n) throw new Error("No access token returned from sign-in");
-  return n
+    params = new URLSearchParams(responseUrl.split("#")[1] || "");
+  // The state we sent must come back unchanged (guards against a forged redirect).
+  if (params.get("state") !== state) throw new Error("Sign-in response didn't match — please try again.");
+  const token = params.get("access_token");
+  if (!token) throw new Error("No access token returned from sign-in");
+  return token;
 }
 const Auth = {
   async signIn() {
-    const e = await getGoogleTokenWithPicker(),
-      t = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-        headers: {
-          Authorization: `Bearer ${e}`
-        }
-      });
-    if (!t.ok) throw new Error("Failed to fetch Google profile");
-    const o = await t.json(),
-      n = {
-        name: o.name || o.email,
-        email: o.email,
-        picture: o.picture || ""
-      };
-    let i = !1;
+    const token = await getGoogleTokenWithPicker();
+    const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: {
+        Authorization: `Bearer ${token}`
+      }
+    });
+    if (!res.ok) throw new Error("Failed to fetch Google profile");
+    const info = await res.json();
+    if (!info.email) throw new Error("Google didn't return an email address for this account.");
+    const profile = {
+      name: info.name || info.email,
+      email: info.email,
+      picture: info.picture || ""
+    };
+    // Cloud sync MUST succeed for sign-in to count. The old behaviour (swallow
+    // the error and carry on "signed in") left a saved cloud session next to
+    // un-synced local data — the exact recipe for overwriting a real backup.
+    let isNewAccount = false;
     try {
-      const t = await CloudSync.signIn(e);
-      i = !!t?.isNewAccount
+      const r = await CloudSync.signIn(token);
+      isNewAccount = !!r?.isNewAccount;
     } catch (e) {
-      console.warn(
-        "[NexSion] Cloud sync sign-in failed — you're signed in, but this device won't auto-sync:",
-        e)
+      await CloudSync.signOut().catch(() => {});
+      throw e;
     }
-    return await Store.setUser(n), {
-      ...n,
-      isNewAccount: i
-    }
+    await Store.setUser(profile);
+    return {
+      ...profile,
+      isNewAccount
+    };
   },
   async signOut() {
-    // Cross-browser fix: chrome.identity.getAuthToken is Chrome-only and is not
-    // implemented in Microsoft Edge. Since sign-in uses launchWebAuthFlow (which
-    // works in both), clear the cached flow token instead of calling getAuthToken.
+    // Chrome-only getAuthToken isn't used (and isn't in Edge); sign-in uses
+    // launchWebAuthFlow, so just clear whatever cached flow tokens exist.
     try {
       if (chrome.identity.clearAllCachedAuthTokens) {
         await new Promise(resolve => chrome.identity.clearAllCachedAuthTokens(resolve));
       }
     } catch {}
-    await CloudSync.signOut(), await Store.setUser(null)
+    await CloudSync.signOut();
+    await Store.setUser(null);
   },
   async deleteAccount() {
-    await CloudSync.deleteAccount(), await Store.setUser(null)
+    await CloudSync.deleteAccount(); // throws if the backup/account couldn't really be deleted
+    await Store.setUser(null);
   }
 };
 self.Auth = Auth;

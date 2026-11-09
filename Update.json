@@ -1,6 +1,6 @@
 {
-  "latestVersion": "3.8.0",
-  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.8.0/NexSion_v3.8.0.zip",
-  "notes": "- Fixed: a stuck blank black screen (needing a manual reload or even a full reinstall to recover) could happen if a network request hung forever during startup — every network call now times out after 10s instead\n- New: if NexSion's sign-in session ever dies but you're still signed in on the website, the website now re-syncs it automatically — no need to notice and sign in again by hand\n- New: if NexSion ever does hit an error or gets stuck, it now shows a small \"Reload\" banner instead of staying blank with no way to recover",
-  "sha256": "2219a2adffd11c34cfc71e823bff216dd86166cfb10cbd435459fe17aec3f766"
+  "latestVersion": "3.8.1",
+  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.8.1/NexSion_v3.8.1.zip",
+  "notes": "- CRITICAL FIX: sign-in could, in rare cases, overwrite your entire cloud backup with empty/default data if the first sync check after signing in failed. If you were affected: do not sign in again until you've recovered your data from another device, an exported backup file, or Firebase support — update first, then see the extension README for recovery steps\n- Added a second safeguard that refuses to ever push near-empty local data over a cloud backup that has real content in it",
+  "sha256": "33332d1f11ffd8ac5e88e4ca15ff15962fc4839c79698819b8edd8754841aed4"
 }

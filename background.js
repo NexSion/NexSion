@@ -1,161 +1,368 @@
-async function quickSaveActiveTab() {
-  const [e] = await chrome.tabs.query({
-    active: !0,
-    currentWindow: !0
-  });
-  if (!e || !e.url || e.url.startsWith("chrome://")) return void notify("Can't save this page",
-    "This tab can't be saved to NexSion.");
-  const t = await Store.getSettings(),
-    n = await Store.getBoards(),
-    i = n.find(e => e.id === (t.quickSaveBoardId || "board-quick")) || n[0];
-  i ? (await Store.addItem({
-    boardId: i.id,
-    title: e.title,
-    url: e.url,
-    favicon: e.favIconUrl || ""
-  }), notify("Saved to NexSion", `${e.title||e.url} → ${i.name}`)) : notify(
-    "No board available", "Create a board in NexSion first.")
+/* NexSion service worker
+ * -----------------------------------------------------------------------
+ * Everything that must work without a NexSion tab being open: quick-save,
+ * the context menu, reminders, update checks, cloud-sync catch-up and the
+ * website <-> extension bridge.
+ *
+ * Listeners are registered synchronously at the top level (MV3 requirement)
+ * and every handler is written to fail soft: an error here must never leave
+ * the popup showing a false "Saved ✓" or a message channel hanging.
+ * ----------------------------------------------------------------------- */
+importScripts("js/wallpaperDb.js", "js/storage.js", "js/cloudSync.js", "js/updater.js");
+
+const WEBSITE_ORIGIN = "https://nexsion.vercel.app";
+const WELCOME_URL = WEBSITE_ORIGIN + "/welcome?src=install";
+const CTX_PARENT_ID = "nexsion-save-parent";
+const CTX_BOARD_PREFIX = "nexsion-save-board:";
+const REMIND_PREFIX = "remind:";
+const UPDATE_CHECK_ALARM = "nexsion-update-check";
+const SYNC_FLUSH_ALARM = "nexsion-sync-flush";
+const UPDATE_NOTIFICATION_ID = "nexsion-update-available";
+const UPDATE_FAILED_NOTIFICATION_ID = "nexsion-auto-update-failed";
+const UPDATE_CHECK_PERIOD_MINUTES = 180; // every 3 hours
+const SYNC_FLUSH_PERIOD_MINUTES = 10;
+
+/** Only real web pages can be saved — not chrome://, edge://, about:, extension pages, etc. */
+function isSavableUrl(url) {
+  try {
+    return ["http:", "https:", "ftp:", "file:"].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
 }
 
-function notify(e, t) {
-  chrome.notifications.create({
-    type: "basic",
-    iconUrl: "icons/icon128.png",
-    title: e,
-    message: t
-  })
+function notify(title, message, id) {
+  try {
+    const opts = {
+      type: "basic",
+      iconUrl: "icons/icon128.png",
+      title,
+      message: message || ""
+    };
+    const done = () => void chrome.runtime.lastError; // swallow "notifications disabled" etc.
+    id ? chrome.notifications.create(id, opts, done) : chrome.notifications.create(opts, done);
+  } catch (e) {
+    console.warn("[NexSion] Couldn't show a notification:", e);
+  }
 }
-const CTX_PARENT_ID = "nexsion-save-parent";
-async function rebuildContextMenu() {
-  await new Promise(e => chrome.contextMenus.removeAll(e)), chrome.contextMenus.create({
+
+function broadcast(message) {
+  try {
+    chrome.runtime.sendMessage(message).catch(() => {});
+  } catch {}
+}
+
+/** A favicon is only worth keeping if it's a short http(s) URL (data: URLs can blow the 8 KB sync item limit). */
+function keepableFavicon(url) {
+  return typeof url === "string" && /^https?:\/\//i.test(url) && url.length < 1000 ? url : "";
+}
+
+/* ---------------- quick save ---------------- */
+async function saveUrlToBoard({
+  boardId,
+  title,
+  url,
+  favicon
+}) {
+  let boards = await Store.getBoards();
+  if (!boards.length) {
+    await Store.ensureSeeded();
+    boards = await Store.getBoards();
+  }
+  const board = boards.find(b => b.id === boardId) || null;
+  if (!board) return {
+    ok: false,
+    error: "That board no longer exists — reopen the menu to refresh the list."
+  };
+  const existing = await Store.getItems(board.id);
+  if (existing.some(i => i.url === url)) {
+    return {
+      ok: true,
+      duplicate: true,
+      board
+    };
+  }
+  await Store.addItem({
+    boardId: board.id,
+    title: title || url,
+    url,
+    favicon: keepableFavicon(favicon)
+  });
+  broadcast({
+    type: "nexsion-data-changed"
+  });
+  return {
+    ok: true,
+    board
+  };
+}
+
+async function quickSaveActiveTab() {
+  const [tab] = await chrome.tabs.query({
+    active: true,
+    lastFocusedWindow: true
+  });
+  if (!tab || !isSavableUrl(tab.url)) {
+    notify("Can't save this page", "This tab can't be saved to NexSion.");
+    return {
+      ok: false,
+      error: "This tab can't be saved to NexSion."
+    };
+  }
+  const settings = await Store.getSettings();
+  let boards = await Store.getBoards();
+  if (!boards.length) {
+    await Store.ensureSeeded();
+    boards = await Store.getBoards();
+  }
+  const board = boards.find(b => b.id === (settings.quickSaveBoardId || "board-quick")) || boards[0];
+  if (!board) {
+    notify("No board available", "Create a board in NexSion first.");
+    return {
+      ok: false,
+      error: "Create a board in NexSion first."
+    };
+  }
+  const result = await saveUrlToBoard({
+    boardId: board.id,
+    title: tab.title,
+    url: tab.url,
+    favicon: tab.favIconUrl
+  });
+  if (!result.ok) {
+    notify("Couldn't save", result.error);
+    return result;
+  }
+  notify(result.duplicate ? "Already saved" : "Saved to NexSion",
+    `${tab.title||tab.url} → ${result.board.name}`);
+  return result;
+}
+
+/* ---------------- context menu ---------------- */
+function ctxCreate(props) {
+  return new Promise(resolve => chrome.contextMenus.create(props, () => {
+    void chrome.runtime.lastError; // e.g. duplicate id from a racing rebuild — harmless
+    resolve();
+  }));
+}
+
+async function doRebuildContextMenu() {
+  await new Promise(resolve => chrome.contextMenus.removeAll(resolve));
+  await ctxCreate({
     id: CTX_PARENT_ID,
     title: "Save to NexSion",
     contexts: ["page", "link"]
   });
-  let e = [];
+  let boards = [];
   try {
-    e = await Store.getBoards()
+    boards = await Store.getBoards();
   } catch (e) {
-    console.warn("[NexSion] Couldn't load boards for context menu:", e)
+    console.warn("[NexSion] Couldn't load boards for context menu:", e);
   }
-  if (!e.length) return void chrome.contextMenus.create({
-    id: "nexsion-save-noboards",
-    parentId: CTX_PARENT_ID,
-    title: "No boards yet — open NexSion first",
-    enabled: !1
-  });
-  const t = {};
-  try {
-    (await Store.getPages()).forEach(e => t[e.id] = e.name)
-  } catch {}
-  e.forEach(e => {
-    const n = t[e.pageId] ? ` (${t[e.pageId]})` : "";
-    chrome.contextMenus.create({
-      id: "nexsion-save-board:" + e.id,
+  if (!boards.length) {
+    return ctxCreate({
+      id: "nexsion-save-noboards",
       parentId: CTX_PARENT_ID,
-      title: e.name + n
-    })
-  })
+      title: "No boards yet — open NexSion first",
+      enabled: false
+    });
+  }
+  const pageNames = {};
+  try {
+    (await Store.getPages()).forEach(p => pageNames[p.id] = p.name);
+  } catch {}
+  for (const b of boards) {
+    const suffix = pageNames[b.pageId] ? ` (${pageNames[b.pageId]})` : "";
+    await ctxCreate({
+      id: CTX_BOARD_PREFIX + b.id,
+      parentId: CTX_PARENT_ID,
+      title: ((b.name || "Untitled board") + suffix).slice(0, 120)
+    });
+  }
 }
-chrome.contextMenus.onClicked.addListener(async (e, t) => {
-  if (!e.menuItemId.startsWith("nexsion-save-board:")) return;
-  const n = e.menuItemId.slice(19),
-    i = e.linkUrl || e.pageUrl || t?.url,
-    o = e.linkUrl ? e.selectionText || e.linkUrl : t?.title || i;
-  if (!i) return;
-  const a = (await Store.getBoards()).find(e => e.id === n);
-  a ? (await Store.addItem({
-    boardId: n,
-    title: o,
-    url: i,
-    favicon: t?.favIconUrl || ""
-  }), notify("Saved to NexSion", `${o} → ${a.name}`)) : notify("Couldn't save",
-    "That board no longer exists — reopen the menu to refresh the list.")
-}), importScripts("js/storage.js", "js/cloudSync.js", "js/updater.js");
 
-/* ---------------- Background auto-update ----------------
- * Runs independently of whether any NexSion tab is open, so every user
- * eventually finds out about a new release — via a system notification if
- * nothing else, or via a fully silent install if they've turned Auto-Update
- * on and already linked (and granted write permission to) their update
- * folder. Progress is broadcast as runtime messages so any open NexSion
- * page can show a corner toast; nothing breaks if no page is listening.
+// Rebuilds are queued: two overlapping removeAll+create runs used to collide
+// and leave a half-built (or empty) menu.
+let ctxChain = Promise.resolve();
+
+function rebuildContextMenu() {
+  ctxChain = ctxChain.then(doRebuildContextMenu, doRebuildContextMenu).catch(e => console.warn(
+    "[NexSion] Context menu rebuild failed:", e));
+  return ctxChain;
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (typeof info.menuItemId !== "string" || !info.menuItemId.startsWith(CTX_BOARD_PREFIX)) return;
+  try {
+    const boardId = info.menuItemId.slice(CTX_BOARD_PREFIX.length);
+    const url = info.linkUrl || info.pageUrl || tab?.url;
+    if (!isSavableUrl(url)) {
+      notify("Can't save this", "Only web pages and links can be saved to NexSion.");
+      return;
+    }
+    const title = info.linkUrl ? (info.selectionText || info.linkUrl) : (tab?.title || url);
+    const result = await saveUrlToBoard({
+      boardId,
+      title,
+      url,
+      // The tab's favicon belongs to the page, not to a link inside it.
+      favicon: info.linkUrl ? "" : tab?.favIconUrl
+    });
+    if (!result.ok) notify("Couldn't save", result.error);
+    else notify(result.duplicate ? "Already saved" : "Saved to NexSion", `${title} → ${result.board.name}`);
+  } catch (e) {
+    console.warn("[NexSion] Context-menu save failed:", e);
+    notify("Couldn't save", "Something went wrong — please try again.");
+  }
+});
+
+/* ---------------- reminders ---------------- */
+async function fireReminder(item, missed) {
+  notify((missed ? "⏰ (missed) " : "⏰ ") + (item.title || item.url), item.url || "", REMIND_PREFIX + item
+    .id);
+  await Store.updateItem(item.id, {
+    remindAt: null
+  });
+}
+
+/** Alarms can be lost (browser restart, extension update) and reminders can
+ *  come due while the browser is closed. Re-create the future ones, fire the
+ *  overdue ones, drop alarms whose reminder no longer exists. */
+async function reconcileRemindersInBackground() {
+  let items;
+  try {
+    items = await Store.getAllItems();
+  } catch (e) {
+    return console.warn("[NexSion] Couldn't reconcile reminders:", e);
+  }
+  const now = Date.now(),
+    wanted = new Set();
+  for (const item of items) {
+    if (!item.remindAt) continue;
+    const when = Date.parse(item.remindAt);
+    if (Number.isNaN(when)) continue;
+    const name = REMIND_PREFIX + item.id;
+    if (when > now + 1000) {
+      wanted.add(name);
+      chrome.alarms.create(name, {
+        when
+      });
+    } else {
+      await fireReminder(item, now - when > 2 * 60 * 1000);
+    }
+  }
+  const alarms = await chrome.alarms.getAll();
+  for (const a of alarms) {
+    if (a.name.startsWith(REMIND_PREFIX) && !wanted.has(a.name)) chrome.alarms.clear(a.name);
+  }
+}
+
+chrome.alarms.onAlarm.addListener(async alarm => {
+  try {
+    if (alarm.name === UPDATE_CHECK_ALARM) {
+      runBackgroundUpdateCheck();
+      reconcileRemindersInBackground();
+      return;
+    }
+    if (alarm.name === SYNC_FLUSH_ALARM) {
+      CloudSync.flushIfDirty().catch(e => console.warn("[NexSion] Background sync flush failed:", e));
+      return;
+    }
+    if (!alarm.name.startsWith(REMIND_PREFIX)) return;
+    const id = alarm.name.slice(REMIND_PREFIX.length);
+    const item = (await Store.getAllItems()).find(i => i.id === id);
+    if (!item || !item.remindAt) return; // deleted, or the reminder was removed
+    if (Date.parse(item.remindAt) > Date.now() + 60 * 1000) return; // since moved to later
+    await fireReminder(item, false);
+  } catch (e) {
+    console.warn("[NexSion] Alarm handler failed:", e);
+  }
+});
+
+/* ---------------- background auto-update ----------------
+ * Runs independently of whether any NexSion tab is open: a system notification
+ * if nothing else, or a fully silent install if Auto-Update is on and the
+ * update folder is linked (with write permission still granted).
  * ----------------------------------------------------------------------- */
-const UPDATE_CHECK_ALARM = "nexsion-update-check";
-const UPDATE_NOTIFICATION_ID = "nexsion-update-available";
-const UPDATE_CHECK_PERIOD_MINUTES = 180; // every 3 hours
+let updateCheckRunning = false;
 
-function scheduleUpdateChecks() {
+function scheduleBackgroundAlarms() {
   chrome.alarms.create(UPDATE_CHECK_ALARM, {
     periodInMinutes: UPDATE_CHECK_PERIOD_MINUTES,
     delayInMinutes: 1
   });
-}
-
-function broadcast(message) {
-  chrome.runtime.sendMessage(message).catch(() => {});
+  chrome.alarms.create(SYNC_FLUSH_ALARM, {
+    periodInMinutes: SYNC_FLUSH_PERIOD_MINUTES,
+    delayInMinutes: 2
+  });
 }
 
 async function runBackgroundUpdateCheck() {
-  let result;
+  if (updateCheckRunning) return;
+  updateCheckRunning = true;
   try {
-    result = await NexSionUpdater.checkForUpdate();
-  } catch (e) {
-    console.warn("[NexSion] Background update check failed:", e);
-    return;
-  }
-
-  await chrome.storage.local.set({
-    nexsion_update_state: {
-      current: result.current,
-      latest: result.latest,
-      available: result.available,
-      zipUrl: result.zipUrl,
-      notes: result.notes,
-      checkedAt: Date.now()
+    let result;
+    try {
+      result = await NexSionUpdater.checkForUpdate();
+    } catch (e) {
+      console.warn("[NexSion] Background update check failed:", e);
+      return;
     }
-  });
-  broadcast({
-    type: "nexsion-update-state-changed",
-    state: result
-  });
 
-  if (!result.available) return;
+    await chrome.storage.local.set({
+      nexsion_update_state: {
+        current: result.current,
+        latest: result.latest,
+        available: result.available,
+        zipUrl: result.zipUrl,
+        notes: result.notes,
+        checkedAt: Date.now()
+      }
+    });
+    broadcast({
+      type: "nexsion-update-state-changed",
+      state: result
+    });
 
-  const {
-    nexsion_last_notified_version: lastNotified
-  } = await chrome.storage.local.get("nexsion_last_notified_version");
-  if (lastNotified === result.latest) return; // already handled this version once
+    if (!result.available) return;
 
-  let settings = {};
-  try {
-    settings = await Store.getSettings();
-  } catch {}
+    const {
+      nexsion_last_notified_version: lastNotified
+    } = await chrome.storage.local.get("nexsion_last_notified_version");
+    if (lastNotified === result.latest) return; // already handled this version once
 
-  const canInstallSilently = settings.autoUpdate && await NexSionUpdater.hasSilentWritePermission();
+    let settings = {};
+    try {
+      settings = await Store.getSettings();
+    } catch {}
 
-  if (canInstallSilently) {
-    await attemptSilentAutoUpdate(result);
-  } else {
-    notifyUpdateAvailable(result);
+    const canInstallSilently = settings.autoUpdate && await NexSionUpdater.hasSilentWritePermission();
+    if (canInstallSilently) await attemptSilentAutoUpdate(result);
+    else notifyUpdateAvailable(result);
+
+    await chrome.storage.local.set({
+      nexsion_last_notified_version: result.latest
+    });
+  } finally {
+    updateCheckRunning = false;
   }
-
-  await chrome.storage.local.set({
-    nexsion_last_notified_version: result.latest
-  });
 }
 
 function notifyUpdateAvailable(result) {
-  chrome.notifications.create(UPDATE_NOTIFICATION_ID, {
-    type: "basic",
-    iconUrl: "icons/icon128.png",
-    title: "NexSion update available",
-    message: `v${result.latest} is ready — click to view what's new and install in one click.`,
-    buttons: [{
-      title: "View & Install"
-    }],
-    priority: 2
-  });
+  try {
+    chrome.notifications.create(UPDATE_NOTIFICATION_ID, {
+      type: "basic",
+      iconUrl: "icons/icon128.png",
+      title: "NexSion update available",
+      message: `v${result.latest} is ready — click to view what's new and install in one click.`,
+      buttons: [{
+        title: "View & Install"
+      }],
+      priority: 2
+    }, () => void chrome.runtime.lastError);
+  } catch (e) {
+    console.warn("[NexSion] Couldn't show the update notification:", e);
+  }
 }
 
 async function attemptSilentAutoUpdate(result) {
@@ -164,12 +371,10 @@ async function attemptSilentAutoUpdate(result) {
     stage: "Downloading update…"
   });
   try {
-    await NexSionUpdater.installUpdate(result.zipUrl, stage => {
-      broadcast({
-        type: "nexsion-update-progress",
-        stage
-      });
-    }, result.sha256);
+    await NexSionUpdater.installUpdate(result.zipUrl, stage => broadcast({
+      type: "nexsion-update-progress",
+      stage
+    }), result.sha256, result.latest);
     // installUpdate() hands off to finishUpdateAndReload() below, which calls
     // chrome.runtime.reload() — this service worker instance ends there.
   } catch (e) {
@@ -178,15 +383,10 @@ async function attemptSilentAutoUpdate(result) {
       type: "nexsion-update-progress",
       stage: null
     });
-    chrome.notifications.create("nexsion-auto-update-failed", {
-      type: "basic",
-      iconUrl: "icons/icon128.png",
-      title: "NexSion couldn't auto-update",
-      message: `Couldn't install v${result.latest} automatically (${e.message||"unknown error"}). Click to install it yourself — one click, no re-download.`,
-      priority: 2
-    });
-    // Still surface the normal "view & install" path so the user has a 1-click fallback.
-    notifyUpdateAvailable(result);
+    notify("NexSion couldn't auto-update",
+      `Couldn't install v${result.latest} automatically (${e.message||"unknown error"}). Click to install it yourself — one click, no re-download.`,
+      UPDATE_FAILED_NOTIFICATION_ID);
+    notifyUpdateAvailable(result); // the normal "view & install" path is the 1-click fallback
   }
 }
 
@@ -195,8 +395,8 @@ async function openUpdatesTab() {
   const extNewtabUrl = chrome.runtime.getURL("newtab.html");
   try {
     const tabs = await chrome.tabs.query({});
-    const existing = tabs.find(t => t.url === "chrome://newtab/" || t.url && t.url.startsWith(
-      extNewtabUrl));
+    const existing = tabs.find(t => t.url === "chrome://newtab/" || (t.url && t.url.startsWith(
+      extNewtabUrl)));
     if (existing) {
       await chrome.windows.update(existing.windowId, {
         focused: true
@@ -221,26 +421,33 @@ async function openUpdatesTab() {
   }
 }
 
-chrome.notifications.onClicked.addListener(id => {
-  if (id !== UPDATE_NOTIFICATION_ID) return;
-  chrome.notifications.clear(id);
-  openUpdatesTab();
-});
-chrome.notifications.onButtonClicked.addListener(id => {
-  if (id !== UPDATE_NOTIFICATION_ID) return;
-  chrome.notifications.clear(id);
-  openUpdatesTab();
-});
+function onNotificationActivated(id) {
+  if (id === UPDATE_NOTIFICATION_ID || id === UPDATE_FAILED_NOTIFICATION_ID) {
+    chrome.notifications.clear(id);
+    openUpdatesTab();
+    return;
+  }
+  if (id.startsWith(REMIND_PREFIX)) {
+    const itemId = id.slice(REMIND_PREFIX.length);
+    // The reminder already cleared remindAt, but the item (and its URL) still exists.
+    Store.getAllItems().then(items => {
+      const item = items.find(i => i.id === itemId);
+      if (item?.url && isSavableUrl(item.url)) chrome.tabs.create({
+        url: item.url
+      });
+    }).catch(() => {});
+    chrome.notifications.clear(id);
+  }
+}
+chrome.notifications.onClicked.addListener(onNotificationActivated);
+chrome.notifications.onButtonClicked.addListener(onNotificationActivated);
 
 /**
- * Runs after installUpdate() has written the new files to disk. Finds every
- * open NexSion tab (not just "the active tab" — that was the old bug, which
- * could swap an unrelated tab if the click didn't happen from NexSion itself,
- * and simply couldn't work at all for a background-triggered auto-update
- * since there is no "active tab" to speak of), remembers them, then reloads
- * the extension. Reloading tears down this service worker immediately, so
- * the actual tab swap happens in handlePendingPostUpdateSwap() below, which
- * runs again as soon as the freshly-updated background.js starts back up.
+ * Runs after installUpdate() has written the new files to disk. Remembers
+ * every open NexSion tab, then reloads the extension. Reloading tears down
+ * this service worker immediately, so the actual tab swap happens in
+ * handlePendingPostUpdateSwap() below, which runs again as soon as the
+ * freshly-updated background.js starts back up.
  */
 async function finishUpdateAndReload() {
   const extNewtabUrl = chrome.runtime.getURL("newtab.html");
@@ -248,7 +455,7 @@ async function finishUpdateAndReload() {
   try {
     const tabs = await chrome.tabs.query({});
     idsToSwap = tabs
-      .filter(t => t.url === "chrome://newtab/" || t.url && t.url.startsWith(extNewtabUrl))
+      .filter(t => t.url === "chrome://newtab/" || (t.url && t.url.startsWith(extNewtabUrl)))
       .map(t => t.id);
   } catch (e) {
     console.warn("[NexSion] Couldn't enumerate NexSion tabs before reload:", e);
@@ -259,34 +466,30 @@ async function finishUpdateAndReload() {
   chrome.runtime.reload();
 }
 
-function setupYoutubeReferrerRule() {
-  if (!chrome.declarativeNetRequest) return void console.warn(
-    "[NexSion] declarativeNetRequest API not available — the extension needs a full reload (remove + Load unpacked again) to pick up the new manifest permission."
-    );
-  chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: [1],
-    addRules: [{
-      id: 1,
-      condition: {
-        initiatorDomains: [chrome.runtime.id],
-        requestDomains: ["www.youtube.com", "youtube.com"],
-        resourceTypes: ["sub_frame"]
-      },
-      action: {
-        type: "modifyHeaders",
-        requestHeaders: [{
-          header: "referer",
-          operation: "set",
-          value: "https://www.youtube.com/"
-        }]
-      }
-    }]
-  }).catch(e => console.warn("[NexSion] Couldn't set YouTube referer rule:", e))
+async function handlePendingPostUpdateSwap() {
+  const {
+    nexsion_pending_tab_swap_ids: ids
+  } = await chrome.storage.local.get("nexsion_pending_tab_swap_ids");
+  if (!ids || !ids.length) return;
+  await chrome.storage.local.remove("nexsion_pending_tab_swap_ids");
+  for (const id of ids) {
+    try {
+      await chrome.tabs.create({});
+    } catch (e) {
+      console.warn("[NexSion] Couldn't open a fresh tab after update:", e);
+    }
+    try {
+      await chrome.tabs.remove(id);
+    } catch (e) {
+      console.warn("[NexSion] Couldn't close a pre-update tab:", e);
+    }
+  }
 }
-// First-run onboarding: right after a fresh install, open the website's welcome
-// flow (sign in -> feature tour -> auto-update setup). Only for reason "install":
-// self-updates and manual reloads report "update" and must not reopen it.
-const WELCOME_URL = "https://nexsion.vercel.app/welcome?src=install";
+
+/* ---------------- install / startup ---------------- */
+// First-run onboarding: right after a fresh install, open the website's
+// welcome flow. Only for reason "install" — self-updates and manual reloads
+// report "update" and must not reopen it.
 async function openWelcomePage() {
   try {
     await chrome.tabs.create({
@@ -296,69 +499,190 @@ async function openWelcomePage() {
     console.warn("[NexSion] Couldn't open the welcome page:", e);
   }
 }
+
+/* ---------------- session rescue ----------------
+ * If this browser has been signed in before ("cs_owner_uid") but the stored
+ * cloud session is missing or un-recoverable (revoked refresh token, wiped
+ * storage…), the person used to be thrown to the sign-in gate and had to
+ * visit the website by hand to get back in.
+ * Instead: open the website ONCE in a minimized, unfocused window — the site
+ * automatically re-pushes its own Firebase session through the
+ * "nexsion-adopt-session" bridge (messaging works the same for any session,
+ * pushed or re-pushed) — embrace it, then close the window. No click, no
+ * visible tab.
+ * Only started at browser start / extension load, and at most once per
+ * cooldown, so it can never loop. A genuine fresh install has no owner
+ * marker and never triggers it. */
+const SESSION_RESCUE_URL = WEBSITE_ORIGIN + "/";
+const SESSION_RESCUE_COOLDOWN_KEY = "cs_rescue_last";
+const SESSION_RESCUE_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutes between attempts
+const SESSION_RESCUE_TIMEOUT_MS = 20000;
+let rescueRunning = false;
+
+async function maybeRescueSession() {
+  if (rescueRunning) return;
+  rescueRunning = true;
+  try {
+    if (await CloudSync.isSignedIn()) return;
+    const keys = await chrome.storage.local.get(["cs_owner_uid", SESSION_RESCUE_COOLDOWN_KEY]);
+    // A genuinely fresh install has no owner marker — never pop anything.
+    if (!keys["cs_owner_uid"]) return;
+    const now = Date.now();
+    const last = keys[SESSION_RESCUE_COOLDOWN_KEY];
+    if (typeof last === "number" && now - last < SESSION_RESCUE_COOLDOWN_MS) return;
+    await chrome.storage.local.set({
+      [SESSION_RESCUE_COOLDOWN_KEY]: now
+    });
+    const deadline = now + SESSION_RESCUE_TIMEOUT_MS;
+    let rescueWindowId = null;
+    try {
+      // Minimized + unfocused: the page loads, sees its own signed-in Firebase
+      // session and pushes it to this background through the bridge.
+      const win = await chrome.windows.create({
+        url: SESSION_RESCUE_URL,
+        state: "minimized",
+        focused: false
+      });
+      rescueWindowId = win?.id ?? null;
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 750));
+        if (await CloudSync.isSignedIn()) {
+          // Success — remember it worked, drop the cooldown so a future
+          // failure can retry on the very next start.
+          await chrome.storage.local.remove(SESSION_RESCUE_COOLDOWN_KEY);
+          break;
+        }
+      }
+    } catch (e) {
+      console.warn("[NexSion] Session rescue attempt failed:", e);
+    }
+    if (rescueWindowId != null) {
+      try {
+        await chrome.windows.remove(rescueWindowId);
+      } catch {}
+    }
+    if (!(await CloudSync.isSignedIn())) {
+      notify("NexSion couldn't auto-restore your sign-in",
+        "Sign in once on nexsion.vercel.app (or inside NexSion) and this browser will get back in by itself. If you meant to stay signed out, that's fine — nothing was changed.");
+    }
+  } catch (e) {
+    console.warn("[NexSion] Session rescue failed:", e);
+  } finally {
+    rescueRunning = false;
+  }
+}
+
 chrome.runtime.onInstalled.addListener(details => {
-  Store.ensureSeeded(), rebuildContextMenu(), scheduleUpdateChecks(), details && "install" ===
-    details.reason && openWelcomePage()
-}), chrome.runtime.onStartup.addListener(() => {
-  rebuildContextMenu(), scheduleUpdateChecks()
-}), chrome.commands.onCommand.addListener(e => {
-  "quick-save" === e && quickSaveActiveTab()
-}), chrome.runtime.onMessage.addListener((e, t, n) => {
-  if ("quick-save" === e?.type) return quickSaveActiveTab().then(() => n({
-    ok: !0
-  })), !0;
-  if ("nexsion-finish-update" === e?.type) return finishUpdateAndReload().then(() => n({
-    ok: !0
-  })), !0;
-  if ("nexsion-check-for-update" === e?.type) return runBackgroundUpdateCheck().then(() => n({
-    ok: !0
-  })), !0;
-  "boards-changed" !== e?.type || rebuildContextMenu()
-}), chrome.alarms.onAlarm.addListener(async e => {
-  if (e.name === UPDATE_CHECK_ALARM) return void runBackgroundUpdateCheck();
-  if (!e.name.startsWith("remind:")) return;
-  const t = e.name.slice(7),
-    n = (await Store.getAllItems()).find(e => e.id === t);
-  n && (chrome.notifications.create(e.name, {
-    type: "basic",
-    iconUrl: "icons/icon128.png",
-    title: "⏰ " + (n.title || n.url),
-    message: n.url || ""
-  }), await Store.updateItem(t, {
-    remindAt: null
-  }))
-}), chrome.notifications.onClicked.addListener(e => {
-  if (!e.startsWith("remind:")) return;
-  const t = e.slice(7);
-  Store.getAllItems().then(e => {
-    const n = e.find(e => e.id === t);
-    n?.url && chrome.tabs.create({
-      url: n.url
-    })
-  }), chrome.notifications.clear(e)
+  scheduleBackgroundAlarms();
+  (async () => {
+    try {
+      await Store.ensureSeeded();
+      await CloudSync.adoptLegacyOwner();
+    } catch (e) {
+      console.warn("[NexSion] First-run setup failed:", e);
+    }
+    await rebuildContextMenu();
+    await reconcileRemindersInBackground();
+    maybeRescueSession();
+  })();
+  if (details && details.reason === "install") openWelcomePage();
 });
 
+chrome.runtime.onStartup.addListener(() => {
+  scheduleBackgroundAlarms();
+  rebuildContextMenu();
+  reconcileRemindersInBackground();
+  CloudSync.flushIfDirty().catch(() => {});
+  maybeRescueSession();
+});
+
+chrome.commands.onCommand.addListener(command => {
+  if (command === "quick-save") quickSaveActiveTab().catch(e => {
+    console.warn("[NexSion] Quick save failed:", e);
+    notify("Couldn't save", "Something went wrong — please try again.");
+  });
+});
+
+/* ---------------- messages from NexSion's own pages ---------------- */
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (sender.id && sender.id !== chrome.runtime.id) return;
+  const reply = promise => {
+    promise.then(r => sendResponse({
+      ok: true,
+      ...(r && typeof r === "object" ? r : {})
+    })).catch(e => {
+      console.warn("[NexSion] Message handler failed:", message?.type, e);
+      sendResponse({
+        ok: false,
+        error: e?.message || "Something went wrong"
+      });
+    });
+    return true; // keep the channel open for the async reply
+  };
+  switch (message?.type) {
+    case "quick-save":
+      return reply(quickSaveActiveTab().then(r => {
+        if (!r.ok) throw new Error(r.error || "Couldn't save this page.");
+        return {
+          duplicate: !!r.duplicate
+        };
+      }));
+    case "nexsion-finish-update":
+      return reply(finishUpdateAndReload());
+    case "nexsion-check-for-update":
+      return reply(runBackgroundUpdateCheck());
+    case "boards-changed":
+      rebuildContextMenu();
+      return;
+    default:
+      return;
+  }
+});
+
+/* ---------------- shared-link import ---------------- */
+const IMPORT_MAX_LINKS = 5000;
+const IMPORT_MAX_BOARDS = 200;
+
+function cleanText(v, max, fallback = "") {
+  return typeof v === "string" && v.trim() ? v.trim().slice(0, max) : fallback;
+}
+
+function cleanLinks(list, budget) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const l of list) {
+    if (out.length >= budget) break;
+    if (!l || typeof l.url !== "string" || l.url.length > 4096 || !/^https?:\/\//i.test(l.url)) continue;
+    out.push({
+      title: cleanText(l.title, 500, l.url),
+      url: l.url,
+      description: cleanText(l.description, 2000)
+    });
+  }
+  return out;
+}
+
 /**
- * Imports a shared-link payload directly into local storage — no code, no
- * clipboard, no "paste into NexSion" step. Two shapes, matching what
- * CloudSync.createShareLink() / Store.exportPageData() already produce:
+ * Imports a shared-link payload straight into local storage — no code, no
+ * clipboard. Two shapes, matching what CloudSync.createShareLink() /
+ * Store.exportPageData() produce:
  *   - board share: { kind: "board", board: {name}, links: [...] }
- *     -> targetPageId picks WHICH existing page to add it to, or the
- *        sentinel "__new__" to create a fresh page for it instead.
+ *       -> targetPageId picks an existing page, or "__new__" for a fresh one.
  *   - page share:  { page: {name}, boards: [{name, links}, ...] }
- *     -> always becomes a brand-new page; there is nothing to pick.
+ *       -> always becomes a brand-new page.
+ * Everything coming in is treated as untrusted and cleaned.
  */
 async function importSharedPayload({
   payload,
   targetPageId
 }) {
-  if (!payload) throw new Error("Nothing to import");
+  if (!payload || typeof payload !== "object") throw new Error("Nothing to import");
 
   if (payload.kind === "board" && payload.board && Array.isArray(payload.links)) {
     let pageId = targetPageId;
     let pageName = null;
     if (!pageId || pageId === "__new__") {
-      const page = await Store.addPage(payload.board.name || "Imported Board");
+      const page = await Store.addPage(cleanText(payload.board.name, 200, "Imported Board"));
       pageId = page.id;
       pageName = page.name;
     } else {
@@ -366,45 +690,31 @@ async function importSharedPayload({
       if (!pages.some(p => p.id === pageId)) throw new Error(
         "That page no longer exists — refresh and pick another.");
     }
-    const board = await Store.addBoard(pageId, payload.board.name || "Untitled Board");
-    let linksAdded = 0;
-    for (const link of payload.links) {
-      if (!link.url) continue;
-      await Store.addItem({
-        boardId: board.id,
-        title: link.title,
-        url: link.url,
-        description: link.description
-      });
-      linksAdded++;
-    }
+    const board = await Store.addBoard(pageId, cleanText(payload.board.name, 200, "Untitled Board"));
+    const links = cleanLinks(payload.links, IMPORT_MAX_LINKS);
+    await Store.addItems(board.id, links);
     return {
       kind: "board",
       pageId,
       pageName,
       boardName: board.name,
-      linksAdded
+      linksAdded: links.length
     };
   }
 
   if (payload.page && Array.isArray(payload.boards)) {
-    const page = await Store.addPage(payload.page.name || "Imported Page");
+    const page = await Store.addPage(cleanText(payload.page.name, 200, "Imported Page"));
     let boardsAdded = 0,
       linksAdded = 0;
-    for (const b of payload.boards) {
-      const board = await Store.addBoard(page.id, b.name || "Untitled Board", b.color ||
-        void 0, b.column ?? 0);
+    for (const b of payload.boards.slice(0, IMPORT_MAX_BOARDS)) {
+      if (!b || typeof b !== "object") continue;
+      const color = /^#[0-9a-f]{3,8}$/i.test(b.color || "") ? b.color : undefined;
+      const column = Number.isInteger(b.column) && b.column >= 0 && b.column < 12 ? b.column : 0;
+      const board = await Store.addBoard(page.id, cleanText(b.name, 200, "Untitled Board"), color, column);
       boardsAdded++;
-      for (const link of b.links || []) {
-        if (!link.url) continue;
-        await Store.addItem({
-          boardId: board.id,
-          title: link.title,
-          url: link.url,
-          description: link.description
-        });
-        linksAdded++;
-      }
+      const links = cleanLinks(b.links, IMPORT_MAX_LINKS - linksAdded);
+      await Store.addItems(board.id, links);
+      linksAdded += links.length;
     }
     return {
       kind: "page",
@@ -418,129 +728,90 @@ async function importSharedPayload({
   throw new Error("Unrecognized share format");
 }
 
-/* ---------------- Website <-> extension session bridge ----------------
+/* ---------------- website <-> extension bridge ----------------
  * Only reachable from origins listed in manifest.json's
- * "externally_connectable" (the NexSion website). Lets the website:
- *   - ask whether this browser already has a signed-in NexSion session
- *     ("nexsion-get-auth-state"), so the site can mirror that state
- *     instantly instead of asking the person to sign in twice;
- *   - push a session it just created via its own Google sign-in
- *     ("nexsion-adopt-session"), so signing in on the website also signs
- *     the extension in, automatically, with no extra click here;
- *   - tell the extension the website signed out ("nexsion-sign-out").
- * All three respond asynchronously, hence `return !0` to keep the message
- * channel open — see MDN's chrome.runtime.onMessage docs on returning true.
+ * "externally_connectable" (the NexSion website) — and re-checked here as
+ * defence in depth. Lets the website:
+ *   - ask whether this browser already has a signed-in session
+ *     ("nexsion-get-auth-state");
+ *   - push a session it just created ("nexsion-adopt-session");
+ *   - tell the extension the website signed out ("nexsion-sign-out");
+ *   - list pages / import a shared board or page / open Settings → Updates.
+ * All respond asynchronously, hence `return true`.
  * ----------------------------------------------------------------------- */
 chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => {
-  if (!message || !message.type) return;
+  if (!message || typeof message.type !== "string") return;
+  const origin = sender.origin || (sender.url ? new URL(sender.url).origin : "");
+  if (origin !== WEBSITE_ORIGIN) return;
 
-  if (message.type === "nexsion-get-auth-state") {
-    Store.getUser().then(user => {
+  const respond = (promise, shape = r => r) => {
+    promise.then(r => sendResponse({
+      ok: true,
+      ...shape(r)
+    })).catch(e => {
+      console.warn("[NexSion] External message failed:", message.type, e);
       sendResponse({
+        ok: false,
+        error: e?.message || "Something went wrong"
+      });
+    });
+    return true;
+  };
+
+  switch (message.type) {
+    case "nexsion-get-auth-state":
+      Store.getUser().then(user => sendResponse({
         signedIn: !!user,
         user: user || null
-      });
-    }).catch(() => sendResponse({
-      signedIn: !1,
-      user: null
-    }));
-    return !0;
-  }
+      })).catch(() => sendResponse({
+        signedIn: false,
+        user: null
+      }));
+      return true;
 
-  if (message.type === "nexsion-adopt-session") {
-    CloudSync.adoptExternalSession(message.session, message.profile).then(() => {
-      sendResponse({
-        ok: !0
-      });
-      broadcast({
-        type: "boards-changed"
-      });
-    }).catch(e => {
-      console.warn("[NexSion] Couldn't adopt session pushed from website:", e);
-      sendResponse({
-        ok: !1,
-        error: e.message
-      });
-    });
-    return !0;
-  }
+    case "nexsion-adopt-session":
+      return respond(CloudSync.adoptExternalSession(message.session, message.profile).then(() => {
+        rebuildContextMenu();
+        broadcast({
+          type: "nexsion-data-changed"
+        });
+      }).catch(e => {
+        // A refused/broken website sign-in used to be invisible: the site only
+        // logs it, and no NexSion tab is open to show anything. Explain the
+        // reason where the person can actually see it, then pass it on.
+        notify("NexSion couldn't sign in from the website",
+          e?.message || "Something went wrong — try again, or sign in inside NexSion.");
+        throw e;
+      }));
 
-  if (message.type === "nexsion-get-pages") {
-    Store.getPages().then(pages => sendResponse({
-      ok: !0,
-      pages: pages.map(p => ({
-        id: p.id,
-        name: p.name
-      }))
-    })).catch(e => sendResponse({
-      ok: !1,
-      error: e.message
-    }));
-    return !0;
-  }
+    case "nexsion-get-pages":
+      return respond(Store.getPages(), pages => ({
+        pages: pages.map(p => ({
+          id: p.id,
+          name: p.name
+        }))
+      }));
 
-  // Direct link-only sharing: the website already has the decoded share payload
-  // (it read it straight from Firestore), so importing it needs no code for the
-  // person to copy anywhere — just a target page for a single board, or nothing
-  // for a whole shared page (which always lands as a new page, per product
-  // decision, so there's no picker to show in that case).
-  if (message.type === "nexsion-import-share") {
-    importSharedPayload(message).then(result => {
-      sendResponse({
-        ok: !0,
-        ...result
-      });
-      broadcast({
-        type: "boards-changed"
-      });
-    }).catch(e => {
-      console.warn("[NexSion] Import from shared link failed:", e);
-      sendResponse({
-        ok: !1,
-        error: e.message
-      });
-    });
-    return !0;
-  }
+    case "nexsion-import-share":
+      return respond(importSharedPayload(message).then(result => {
+        rebuildContextMenu();
+        broadcast({
+          type: "nexsion-data-changed"
+        });
+        return result;
+      }));
 
-  if (message.type === "nexsion-open-settings-updates") {
-    openUpdatesTab().then(() => sendResponse({
-      ok: !0
-    })).catch(e => sendResponse({
-      ok: !1,
-      error: e.message
-    }));
-    return !0;
-  }
+    case "nexsion-open-settings-updates":
+      return respond(openUpdatesTab());
 
-  if (message.type === "nexsion-sign-out") {
-    CloudSync.signOutExternal().then(() => sendResponse({
-      ok: !0
-    })).catch(e => sendResponse({
-      ok: !1,
-      error: e.message
-    }));
-    return !0;
+    case "nexsion-sign-out":
+      return respond(CloudSync.signOutExternal().then(() => broadcast({
+        type: "nexsion-data-changed"
+      })));
+
+    default:
+      return;
   }
 });
 
-async function handlePendingPostUpdateSwap() {
-  const {
-    nexsion_pending_tab_swap_ids: ids
-  } = await chrome.storage.local.get("nexsion_pending_tab_swap_ids");
-  if (!ids || !ids.length) return;
-  await chrome.storage.local.remove("nexsion_pending_tab_swap_ids");
-  for (const id of ids) {
-    try {
-      await chrome.tabs.create({})
-    } catch (e) {
-      console.warn("[NexSion] Couldn't open a fresh tab after update:", e)
-    }
-    try {
-      await chrome.tabs.remove(id)
-    } catch (e) {
-      console.warn("[NexSion] Couldn't close a pre-update tab:", e)
-    }
-  }
-}
-handlePendingPostUpdateSwap();
+handlePendingPostUpdateSwap().catch(e => console.warn("[NexSion] Post-update tab swap failed:", e));

@@ -1,0 +1,1029 @@
+/* ==========================================================================
+   NexSion — "Aurora Glass" design layer  (v3: rich look, theme-matched gradients)
+   Loaded AFTER styles.css. It only restyles; it never changes structure, so
+   removing this file (and js/fx.js) gives back the previous look.
+
+   Ingredients
+     · glass     translucent gradient fill + strong backdrop blur/saturation,
+                 a gradient "specular" rim and a cursor-following highlight
+     · depth     perspective tilt on boards (js/fx.js), layered shadows that
+                 move opposite to the tilt, 3D entrance + modal animations
+     · motion    one easing family (out-expo + a gentle spring) everywhere
+     · clean     fewer borders, consistent radii, quiet type, soft separators
+
+   The gradient library below is THEME-MATCHED: every gradient is built only
+   from the colours your wallpaper already gave the app (--accent primary and
+   --accent-secondary), so glass, rims, glows and buttons always look like one
+   family — never a random second colour that fights the wallpaper.
+   Everything respects Performance Mode, .fx-lite and prefers-reduced-motion.
+   ========================================================================== */
+
+:root {
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-soft: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* --- colour family (theme-matched) ---
+     --accent            primary colour extracted from your wallpaper/theme
+     --accent-secondary  the sibling hue extracted next to it, when available
+     --accent-2          falls back to a companion of the accent — never a
+                         foreign hue — so the gradient family stays coherent */
+  --accent-2: var(--accent-secondary, color-mix(in oklab, var(--accent) 66%, #8b5cf6));
+  --accent-hi: color-mix(in oklab, var(--accent) 86%, white);
+  --accent-deep: color-mix(in oklab, var(--accent-2) 78%, black);
+  --accent-glow: color-mix(in srgb, var(--accent) 42%, transparent);
+
+  /* --- gradient library --- */
+  /* main accent family: pills, active states, primary buttons, knobs */
+  --gra-accent: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%);
+  /* vertical variant used where pressed/light-from-the-top looks better */
+  --gra-accent-v: linear-gradient(180deg, var(--accent-hi), var(--accent) 55%, var(--accent-deep));
+  /* soft washes for hovers, selected rows and legend tints */
+  --gra-accent-soft: linear-gradient(120deg, color-mix(in srgb, var(--accent) 26%, transparent), color-mix(in srgb, var(--accent-2) 15%, transparent));
+  --gra-accent-faint: linear-gradient(120deg, color-mix(in srgb, var(--accent) 12%, transparent), transparent 62%);
+
+  /* --on-accent: readable text colour for ANY accent colour you pick (fx.js refines it) */
+  --on-accent: #06121f;
+
+  /* --- glass recipe --- */
+  --g-tint: rgba(11, 17, 28, 0.34);
+  --g-hi: rgba(255, 255, 255, 0.14);
+  --g-lo: rgba(255, 255, 255, 0.035);
+  --g-rim-a: rgba(255, 255, 255, 0.55);
+  --g-rim-b: rgba(255, 255, 255, 0.07);
+  --g-rim-c: color-mix(in srgb, var(--accent-2) 45%, transparent);
+  --g-shadow: 0, 0, 0;
+  --g-blur: 26px;
+  --g-sat: 185%;
+  --g-field: rgba(255, 255, 255, 0.06);
+  --g-hover: rgba(255, 255, 255, 0.09);
+
+  --radius: 22px;
+  --r-xl: 28px;
+  --r-lg: 22px;
+  --r-md: 14px;
+  --r-sm: 10px;
+}
+
+html[data-theme="light"] {
+  --g-tint: rgba(255, 255, 255, 0.44);
+  --g-hi: rgba(255, 255, 255, 0.8);
+  --g-lo: rgba(255, 255, 255, 0.3);
+  --g-rim-a: rgba(255, 255, 255, 1);
+  --g-rim-b: rgba(255, 255, 255, 0.45);
+  --g-rim-c: color-mix(in srgb, var(--accent-2) 32%, transparent);
+  --g-shadow: 30, 48, 84;
+  --g-field: rgba(255, 255, 255, 0.55);
+  --g-hover: rgba(16, 32, 26, 0.06);
+}
+
+html { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+body { font-feature-settings: "cv11", "ss03"; }
+::selection { background: color-mix(in srgb, var(--accent) 38%, transparent); }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 85%, #fff); outline-offset: 2px; }
+button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
+
+/* ==========================================================================
+   1 · Background — aurora light + grain (both sourced from the theme family)
+   ========================================================================== */
+.bg-canvas::before {
+  content: "";
+  position: absolute;
+  inset: -8%;
+  pointer-events: none;
+  background:
+    radial-gradient(52% 44% at 10% 6%, color-mix(in srgb, var(--accent) 38%, transparent), transparent 70%),
+    radial-gradient(46% 40% at 94% 14%, color-mix(in srgb, var(--accent-2) 30%, transparent), transparent 72%),
+    radial-gradient(58% 48% at 68% 104%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 72%),
+    radial-gradient(40% 36% at 4% 96%, color-mix(in srgb, var(--accent-2) 18%, transparent), transparent 70%),
+    radial-gradient(70% 52% at 46% 56%, color-mix(in srgb, var(--accent) 15%, transparent), transparent 72%);
+  animation: auroraShift 32s ease-in-out infinite alternate;
+}
+.bg-canvas.has-wallpaper::before { opacity: 0.35; }
+@keyframes auroraShift {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-2.5%, 2%, 0) scale(1.08); }
+}
+/* film grain — hides gradient banding and makes glass feel physical */
+.bg-canvas::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.05;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .7 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+.app.visuals-ready .blob { opacity: 0.55; }
+.app.visuals-ready.bg-canvas-has-wallpaper .blob { opacity: 0.16; }
+.blob { will-change: transform; }
+.blob1 { translate: calc(var(--px, 0) * -34px) calc(var(--py, 0) * -22px); transition: translate 0.9s var(--ease-out); }
+.blob2 { translate: calc(var(--px, 0) * 26px) calc(var(--py, 0) * 20px); transition: translate 0.9s var(--ease-out); }
+.blob3 { translate: calc(var(--px, 0) * -14px) calc(var(--py, 0) * 12px); transition: translate 0.9s var(--ease-out); }
+.vignette { background: radial-gradient(125% 105% at 50% 45%, transparent 52%, rgba(0, 0, 0, 0.5) 100%); }
+html[data-theme="light"] .bg-canvas::after { opacity: 0.04; mix-blend-mode: multiply; }
+
+/* ==========================================================================
+   2 · The glass surface (shared recipe)
+   ========================================================================== */
+.board,
+.widget-frame,
+.modal,
+.settings-modal-tabbed,
+.auth-gate-card,
+.dock,
+.bulk-bar,
+.add-board-form,
+.update-progress-toast,
+.toast,
+.pages-pills,
+.bg-shuffle-btn,
+.page-pill-dropdown,
+.board-menu-dropdown,
+.admin-modal {
+  background:
+    linear-gradient(150deg, var(--g-hi) 0%, var(--g-lo) 44%, color-mix(in srgb, var(--accent) 6%, transparent) 100%),
+    color-mix(in srgb, var(--accent) 4%, var(--g-tint));
+  -webkit-backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)) brightness(1.04);
+  backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)) brightness(1.04);
+  border-color: transparent;
+}
+.modal,
+.settings-modal-tabbed,
+.auth-gate-card,
+.add-board-form,
+.pages-pills,
+.admin-modal { position: relative; }
+
+/* gradient rim — a 1px ring lit from the top-left, tinted by the accent family */
+.board::before,
+.widget-frame::before,
+.modal::before,
+.settings-modal-tabbed::before,
+.auth-gate-card::before,
+.dock::before,
+.bulk-bar::before,
+.add-board-form::before,
+.toast::before,
+.pages-pills::before,
+.bg-shuffle-btn::before,
+.page-pill-dropdown::before,
+.board-menu-dropdown::before,
+.admin-modal::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(140deg, var(--g-rim-a) 0%, var(--g-rim-b) 30%, transparent 56%, var(--g-rim-c) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  opacity: 0.85;
+  transition: opacity 0.5s var(--ease-out);
+}
+.widget-frame::before, .settings-modal-tabbed::before { inset: 0; }
+.widget-frame, .settings-modal-tabbed, .admin-modal { border-width: 0; }
+.board:hover::before, .widget-frame:hover::before { opacity: 1; }
+
+/* cursor-following specular highlight (position comes from js/fx.js) */
+.board::after,
+.widget-frame::after,
+.auth-gate-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, 0.17), transparent 55%);
+  opacity: 0;
+  transition: opacity 0.5s var(--ease-out);
+}
+.board.fx-tilting::after, .widget-frame.fx-tilting::after, .auth-gate-card.fx-tilting::after { opacity: 1; }
+html[data-theme="light"] .board::after, html[data-theme="light"] .widget-frame::after { background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 255, 255, 0.7), transparent 55%); }
+
+html[data-theme="light"] .board,
+html[data-theme="light"] .modal,
+html[data-theme="light"] .bg-shuffle-btn,
+html[data-theme="light"] .board-menu-dropdown,
+html[data-theme="light"] .page-pill-dropdown,
+html[data-theme="light"] .widget-frame,
+html[data-theme="light"] .admin-modal,
+html[data-theme="light"] .add-board-form { background-color: var(--g-tint); }
+
+/* ==========================================================================
+   3 · Header — brand + page pills
+   ========================================================================== */
+.pages-bar { padding: 26px 40px 10px; gap: 14px; }
+.brand { border-right: 0; margin-right: 6px; padding-right: 8px; gap: 10px; position: relative; }
+.brand::after {
+  content: "";
+  position: absolute;
+  right: -4px;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: linear-gradient(transparent, var(--card-border), transparent);
+}
+.brand-logo { width: 28px; height: 28px; border-radius: 9px; filter: drop-shadow(0 4px 12px var(--accent-glow)); transition: transform 0.6s var(--ease-spring); }
+.brand:hover .brand-logo { transform: rotate(-8deg) scale(1.08); }
+.brand-name {
+  font-size: 16px;
+  letter-spacing: -0.01em;
+  background: linear-gradient(100deg, var(--ink) 30%, color-mix(in srgb, var(--accent) 70%, var(--ink)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.pages-pills { padding: 5px; gap: 2px; border-radius: 999px; flex-wrap: wrap; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 14px 30px -14px rgba(var(--g-shadow), 0.5); }
+.pill {
+  padding: 8px 16px;
+  font-size: 13px;
+  border: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  position: relative;
+  z-index: 1;
+  transition: color 0.3s var(--ease-out), transform 0.4s var(--ease-spring), background 0.3s var(--ease-out);
+}
+.pill:hover { transform: translateY(-1px); color: var(--ink); background: var(--g-hover); }
+.pill.active {
+  color: var(--on-accent);
+  background: var(--gra-accent);
+  box-shadow: 0 8px 22px -8px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+/* when js/fx.js is running the sliding indicator draws the active state instead */
+.pages-pills.fx-indicator .pill.active { background: transparent; box-shadow: none; }
+.pages-pills.fx-indicator .pill.active:hover { background: transparent; }
+.pill-indicator {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  pointer-events: none;
+  background: var(--gra-accent);
+  box-shadow: 0 10px 26px -8px var(--accent-glow), inset 0 1px 0 rgba(255, 255, 255, 0.5), inset 0 -6px 12px -6px rgba(0, 0, 0, 0.25);
+  transition: transform 0.6s var(--ease-spring), width 0.5s var(--ease-out), height 0.5s var(--ease-out), opacity 0.3s;
+}
+.pill-add {
+  width: 38px;
+  height: 38px;
+  background:
+    linear-gradient(150deg, var(--g-hi), var(--g-lo)),
+    color-mix(in srgb, var(--accent) 4%, var(--g-tint));
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  backdrop-filter: blur(18px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 10px 22px -12px rgba(var(--g-shadow), 0.55);
+  color: var(--ink);
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.pill-add:hover { transform: translateY(-2px) rotate(90deg); background: var(--gra-accent); color: var(--on-accent); }
+.pill-add#importPageBtn:hover { transform: translateY(-2px); }
+.pill-add { z-index: 1; }
+.page-pill-input { text-align: center; min-width: 44px; max-width: 160px; }
+@supports (field-sizing: content) { .page-pill-input { width: auto; field-sizing: content; } }
+
+/* dropdown menus (page pill ⌄ and board ⋯) */
+.page-pill-dropdown,
+.board-menu-dropdown {
+  border-radius: 16px;
+  padding: 6px;
+  gap: 2px;
+  box-shadow: 0 24px 50px -12px rgba(var(--g-shadow), 0.65), inset 0 1px 0 rgba(255,255,255,0.16);
+  transform-origin: top right;
+  animation: menuIn 0.28s var(--ease-spring) both;
+  --g-blur: 30px;
+}
+.page-pill-dropdown { transform-origin: top left; }
+@keyframes menuIn {
+  from { opacity: 0; transform: perspective(600px) rotateX(-12deg) translateY(-6px) scale(0.94); }
+  to { opacity: 1; transform: none; }
+}
+.board-menu-item {
+  border-radius: 10px;
+  padding: 9px 12px;
+  transition: background 0.2s var(--ease-out), padding-left 0.25s var(--ease-out);
+}
+.board-menu-item:hover { background: var(--g-hover); padding-left: 16px; }
+
+/* ==========================================================================
+   4 · Workspace — boards keep their own place; widgets live in the free space
+   ========================================================================== */
+/* Structure: the .workspace keeps the plain centred board layout it always had
+   — it does not know widgets exist. #widgetsBar is an absolute FULL-WORKSPACE
+   overlay that js/app.js uses so a widget can be dragged anywhere the boards
+   aren't (left side, right side, above/below); releasing a widget over a
+   board is refused and it glides to the nearest free spot. On narrow windows
+   a left gutter is reserved (--widget-reserve) so the boards shift just
+   enough for the widgets to exist — their own size never changes. Result:
+   adding, dragging or removing widgets can never move or resize the boards. */
+.workspace {
+  padding: 22px 40px 70px;
+  scroll-behavior: smooth;
+  display: flex;
+  justify-content: center;
+  position: relative;
+}
+/* Reserved widget gutter: js/app.js sets --widget-reserve (in px) only while
+   at least one widget is on and the natural free space is smaller than the
+   minimum zone width. Boards then start right of the gutter — their width,
+   height and internal layout are untouched. Turning every widget off clears
+   the variable and the workspace reclaims its full width. */
+.workspace {
+  padding-left: calc(40px + var(--widget-reserve, 0px));
+}
+.widgets-bar {
+  /* full-workspace overlay: widgets may sit anywhere the boards aren't —
+     left side, right side, above or below them. The empty part of the
+     overlay is click-through — only the widget cards react to the pointer. */
+  position: absolute;
+  inset: 22px 0 0 0;
+  height: auto;
+  margin: 0;
+  pointer-events: none;
+}
+.widgets-bar .widget-frame { pointer-events: auto; }
+/* the boards area: exactly the centred column layout from before */
+.board-columns {
+  flex: 0 1 auto;
+  width: 100%;
+  max-width: 1260px;
+  overflow-x: auto;
+  justify-content: center;
+  justify-content: safe center;
+  align-items: flex-start;
+  padding-bottom: 10px;
+}
+.board-columns { gap: 22px; }
+.board-column { width: 280px; gap: 22px; }
+
+/* Scroll stays, scrollbars don't: the page keeps scrolling with the wheel /
+   trackpad / keyboard, but every themed scrollbar chip is invisible — the
+   glass look shouldn't be interrupted by a grey bar at the window edge.
+   The rules below only hide the bar itself; overflow behaviour is untouched. */
+.workspace,
+.board-columns {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none;
+  scrollbar-color: transparent transparent;
+}
+.workspace::-webkit-scrollbar,
+.board-columns::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.board {
+  --nx: 0;
+  --ny: 0;
+  --lift: 0px;
+  padding: 18px 16px 12px;
+  border-radius: var(--r-lg);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    inset 0 -22px 34px -28px rgba(255, 255, 255, 0.12),
+    0 1px 2px rgba(var(--g-shadow), 0.3),
+    calc(var(--nx) * -14px) calc(var(--ny) * -12px + 20px) 44px -14px rgba(var(--g-shadow), 0.6);
+  transform: perspective(1100px) rotateX(calc(var(--ny) * -5deg)) rotateY(calc(var(--nx) * 6deg)) translate3d(0, var(--lift), 0);
+  transition: transform 0.9s var(--ease-out), box-shadow 0.7s var(--ease-out);
+}
+.board:hover {
+  transform: perspective(1100px) rotateX(calc(var(--ny) * -5deg)) rotateY(calc(var(--nx) * 6deg)) translate3d(0, var(--lift), 0);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -22px 34px -28px rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(var(--g-shadow), 0.3),
+    calc(var(--nx) * -18px) calc(var(--ny) * -14px + 30px) 56px -14px rgba(var(--g-shadow), 0.7);
+}
+.board.fx-tilting {
+  --lift: -5px;
+  transition: transform 0.14s linear, box-shadow 0.25s linear;
+  will-change: transform;
+}
+.board.dragging { opacity: 0.45; transform: scale(0.97); }
+.board.drag-over-board { outline: 2px dashed var(--accent); outline-offset: 4px; }
+
+.board.board-enter { animation: boardEnter3d 0.95s var(--ease-out) backwards; }
+@keyframes boardEnter3d {
+  from { opacity: 0; transform: perspective(1100px) translate3d(0, 34px, -120px) rotateX(-16deg) scale(0.94); filter: blur(8px); }
+  60% { filter: blur(0); }
+  to { opacity: 1; transform: perspective(1100px) translate3d(0, 0, 0) rotateX(0) scale(1); filter: blur(0); }
+}
+/* replayed by js/fx.js on the freshly rendered boards when you switch pages */
+.board-columns.fx-switch .board { animation: boardEnter3d 0.7s var(--ease-out) backwards; animation-delay: calc(var(--c, 0) * 70ms + var(--r, 0) * 55ms); }
+/* stagger by position (column, then row) — pure CSS, so it still works if boards render a moment late */
+.board-columns .board-column:nth-child(2) { --c: 1; }
+.board-columns .board-column:nth-child(3) { --c: 2; }
+.board-columns .board-column:nth-child(4) { --c: 3; }
+.board-columns .board-column:nth-child(5) { --c: 4; }
+.board-column > .board:nth-child(2) { --r: 1; }
+.board-column > .board:nth-child(3) { --r: 2; }
+.board-column > .board:nth-child(4) { --r: 3; }
+.board-column > .board:nth-child(n + 5) { --r: 4; }
+
+.board-head {
+  padding: 2px 4px 13px;
+  margin-bottom: 7px;
+  gap: 10px;
+  border-bottom: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink) 16%, transparent) 20%, color-mix(in srgb, var(--ink) 16%, transparent) 80%, transparent) bottom / 100% 1px no-repeat;
+}
+.board-head::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, #fff 0, color-mix(in srgb, var(--accent) 80%, #fff) 26%, var(--accent) 52%, var(--accent-2) 100%);
+  box-shadow: 0 0 14px var(--accent-glow), inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+}
+.board-title { font-size: 14.5px; letter-spacing: -0.012em; }
+.board-head-actions { transition: opacity 0.3s var(--ease-out), transform 0.4s var(--ease-out); transform: translateX(6px); gap: 4px; }
+.board:hover .board-head-actions, .board-head-actions:has(.board-menu-dropdown:not(.hidden)) { transform: none; }
+.board-icon-btn, .board-menu-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  transition: background 0.25s var(--ease-out), color 0.25s, transform 0.35s var(--ease-spring);
+}
+.board-icon-btn:hover, .board-menu-btn:hover { background: var(--g-hover); transform: translateY(-1px) scale(1.08); }
+
+/* link rows */
+.board-items { gap: 3px; padding-right: 2px; margin-right: -2px; }
+.item {
+  position: relative;
+  padding: 8px 10px;
+  border-radius: 12px;
+  gap: 11px;
+  font-size: 13.5px;
+  font-weight: 450;
+  transition: background 0.3s var(--ease-out), transform 0.45s var(--ease-out), box-shadow 0.3s;
+}
+.item::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 50%;
+  width: 3px;
+  height: 0;
+  border-radius: 3px;
+  background: linear-gradient(var(--accent), var(--accent-2));
+  box-shadow: 0 0 10px var(--accent-glow);
+  transform: translateY(-50%);
+  transition: height 0.4s var(--ease-spring);
+}
+.item:hover {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.025));
+  transform: translateX(4px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+html[data-theme="light"] .item:hover { background: linear-gradient(90deg, rgba(255,255,255,0.85), rgba(255,255,255,0.2)); }
+.item:hover::before { height: 58%; }
+.item-favicon {
+  width: 20px;
+  height: 20px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 3px 8px -2px rgba(var(--g-shadow), 0.45);
+  transition: transform 0.45s var(--ease-spring);
+}
+.item:hover .item-favicon { transform: scale(1.14) rotate(-4deg); }
+.item-edit, .item-delete {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  transition: opacity 0.2s, background 0.2s, transform 0.3s var(--ease-spring);
+}
+.item-edit:hover, .item-delete:hover { background: var(--g-hover); transform: scale(1.15); }
+.item.drop-target { box-shadow: inset 0 2px 0 var(--accent), 0 6px 14px -8px var(--accent-glow); }
+.app.select-mode .item { border-radius: 12px; }
+.app.select-mode .item.selected {
+  outline: none;
+  background: var(--gra-accent-soft);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 80%, transparent), 0 8px 20px -12px var(--accent-glow);
+}
+.item-select-check input { width: 17px; height: 17px; border-radius: 6px; }
+
+.checklist-row { border-radius: 12px; transition: background 0.3s var(--ease-out); }
+.checklist-checkbox { width: 17px; height: 17px; }
+
+/* "add board" ghost card */
+.add-board-tile {
+  border: 1.5px dashed transparent;
+  border-radius: var(--r-lg);
+  padding: 16px;
+  transition: opacity 0.35s var(--ease-out), border-color 0.3s, color 0.3s, background 0.3s, transform 0.45s var(--ease-spring);
+}
+.board-column:hover .add-board-tile { opacity: 0.85; border-color: color-mix(in srgb, var(--ink) 18%, transparent); }
+.add-board-tile:hover {
+  opacity: 1;
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: 0 12px 30px -16px var(--accent-glow);
+}
+.add-board-form { padding: 14px; border-radius: var(--r-lg); box-shadow: 0 16px 36px -14px rgba(var(--g-shadow), 0.6), inset 0 1px 0 rgba(255,255,255,0.14); animation: menuIn 0.35s var(--ease-spring) both; }
+
+/* ==========================================================================
+   5 · Dock (right) + shuffle button
+   ========================================================================== */
+.dock {
+  right: 20px;
+  gap: 4px;
+  padding: 10px 7px;
+  border-radius: 32px;
+  /* above the widget frames (z=10) so widgets never cover this dock and the
+     hover tooltips always read on top of them; still below the modal
+     backdrops (z=20) so an open modal dims the dock as usual. */
+  z-index: 15;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 24px 50px -16px rgba(var(--g-shadow), 0.65);
+}
+html[data-theme="light"] .dock-btn { background-color: transparent; }
+html[data-theme="light"] .dock-btn:hover { background: linear-gradient(150deg, rgba(255,255,255,0.95), rgba(255,255,255,0.5)); }
+.dock-btn {
+  --s: 1;
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  transform: scale(var(--s));
+  transition: transform 0.35s var(--ease-spring), background 0.3s var(--ease-out), color 0.25s, box-shadow 0.4s var(--ease-out);
+}
+.dock-btn:hover {
+  transform: scale(var(--s)) translateX(-3px);
+  color: var(--ink);
+  border-color: transparent;
+  background: linear-gradient(150deg, rgba(255,255,255,0.2), rgba(255,255,255,0.06));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.35), 0 10px 22px -8px var(--accent-glow);
+}
+.dock-btn svg { transition: transform 0.45s var(--ease-spring); }
+.dock-btn:hover svg { transform: scale(1.08) rotate(-4deg); }
+.dock-btn:active { transform: scale(0.92); transition-duration: 0.1s; }
+.dock-btn.active, .dock-settings {
+  background: var(--gra-accent);
+  color: var(--on-accent);
+  box-shadow: 0 10px 24px -8px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.5);
+}
+.dock-btn.active:hover, .dock-settings:hover { color: var(--on-accent); opacity: 1; filter: brightness(1.08); }
+.dock-settings { margin-top: 6px; }
+.dock-settings:hover svg { transform: rotate(90deg) scale(1.05); }
+.dock-admin {
+  /* same chrome as every dock button, with a quiet admin hue in Idle */
+  color: color-mix(in srgb, var(--accent) 78%, var(--ink));
+}
+.dock-admin:hover { color: var(--accent); }
+.dock-update-dot { box-shadow: 0 0 0 2px var(--g-tint), 0 0 12px #ef4444; }
+
+/* tooltips (js/fx.js moves each button's title into data-tip) */
+.dock-btn[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: calc(100% + 16px);
+  top: 50%;
+  white-space: nowrap;
+  padding: 7px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ink);
+  pointer-events: none;
+  background: linear-gradient(150deg, var(--g-hi), var(--g-lo)), var(--g-tint);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 12px 26px -10px rgba(var(--g-shadow), 0.7);
+  opacity: 0;
+  transform: translate(8px, -50%) scale(0.92);
+  transition: opacity 0.2s var(--ease-out), transform 0.35s var(--ease-spring);
+}
+.dock-btn[data-tip]:hover::after { opacity: 1; transform: translate(0, -50%) scale(1); }
+
+.bg-shuffle-btn {
+  left: 22px;
+  bottom: 22px;
+  border-radius: 16px;
+  border: 0;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 16px 30px -12px rgba(var(--g-shadow), 0.65);
+  transition: transform 0.45s var(--ease-spring), color 0.25s, box-shadow 0.4s;
+}
+.bg-shuffle-btn:hover { transform: translateY(-3px) rotate(-6deg); color: var(--accent); box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 18px 34px -10px var(--accent-glow); }
+
+/* ==========================================================================
+   6 · Modals, fields, buttons
+   ========================================================================== */
+.modal-backdrop {
+  background: radial-gradient(120% 90% at 50% 8%, rgba(10, 14, 26, 0.38), rgba(3, 5, 10, 0.68));
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  backdrop-filter: blur(12px) saturate(130%);
+  animation: fadeIn 0.35s var(--ease-out) both;
+}
+html[data-theme="light"] .modal-backdrop { background: radial-gradient(120% 90% at 50% 8%, rgba(230, 238, 250, 0.4), rgba(170, 186, 210, 0.55)); }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+.modal, .settings-modal-tabbed, .admin-modal {
+  border-radius: var(--r-xl);
+  padding: 24px 26px;
+  --g-blur: 36px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -30px 50px -40px rgba(255, 255, 255, 0.1),
+    0 40px 90px -24px rgba(var(--g-shadow), 0.75),
+    0 8px 22px -10px rgba(var(--g-shadow), 0.5);
+  animation: modalIn3d 0.7s var(--ease-spring) both;
+  transform-origin: 50% 0;
+}
+.admin-modal { max-height: min(74vh, 700px); overflow-y: auto; }
+/* Stacked open: the little confirm dialog (delete wallpaper etc.) is opened
+   ON TOP of whichever modal is already up — it's earlier in the DOM than the
+   admin/settings modals, so without this it would paint underneath them and
+   its buttons would be unreachable. */
+#confirmModal { z-index: 60; }
+#confirmModal .modal { animation-duration: 0.25s; }
+.settings-modal-tabbed { padding: 0; }
+@keyframes modalIn3d {
+  from { opacity: 0; transform: perspective(1200px) translate3d(0, 34px, -90px) rotateX(14deg) scale(0.94); filter: blur(6px); }
+  55% { filter: blur(0); }
+  to { opacity: 1; transform: perspective(1200px) translate3d(0, 0, 0) rotateX(0) scale(1); filter: blur(0); }
+}
+.modal-head { font-size: 16.5px; letter-spacing: -0.015em; margin-bottom: 18px; }
+.modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  background: var(--g-field);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.16);
+  transition: background 0.25s, transform 0.4s var(--ease-spring), color 0.2s;
+}
+.modal-close:hover { background: color-mix(in srgb, var(--danger) 24%, transparent); color: var(--ink); transform: rotate(90deg) scale(1.08); }
+
+.field-input, .field-textarea, #searchInput, #searchScope, .add-board-form input, .checklist-add-row input, .checklist-edit-input {
+  background: var(--g-field);
+  border: 1px solid color-mix(in srgb, var(--ink) 11%, transparent);
+  border-radius: 13px;
+  box-shadow: inset 0 2px 6px rgba(var(--g-shadow), 0.22), inset 0 1px 0 rgba(255,255,255,0.04);
+  color: var(--ink);
+  transition: border-color 0.25s var(--ease-out), box-shadow 0.35s var(--ease-out), background 0.25s;
+}
+.field-input:focus, .field-textarea:focus, #searchInput:focus, .add-board-form input:focus, .checklist-add-row input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--g-field) 70%, rgba(255,255,255,0.05));
+  box-shadow: inset 0 2px 6px rgba(var(--g-shadow), 0.18), 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent), 0 8px 24px -10px var(--accent-glow);
+}
+#searchInput { padding: 12px 16px; font-size: 14.5px; }
+.field-label { letter-spacing: 0.01em; }
+
+.btn {
+  position: relative;
+  border-radius: 13px;
+  padding: 10px 18px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  transition: transform 0.35s var(--ease-spring), box-shadow 0.35s var(--ease-out), filter 0.25s, background 0.25s, opacity 0.2s;
+}
+.btn:hover { transform: translateY(-1px); }
+.btn:active { transform: scale(0.96); transition-duration: 0.08s; }
+.btn-primary {
+  background: var(--gra-accent);
+  color: var(--on-accent);
+  box-shadow: 0 10px 26px -10px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.45), inset 0 -8px 14px -10px rgba(0,0,0,0.3);
+}
+.btn-primary:hover { opacity: 1; filter: brightness(1.08) saturate(1.08); box-shadow: 0 16px 32px -10px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -8px 14px -10px rgba(0,0,0,0.3); }
+.btn-cancel {
+  background: var(--g-field);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+  border-color: color-mix(in srgb, var(--ink) 10%, transparent);
+}
+.btn-cancel:hover { background: var(--g-hover); box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 10px 22px -12px rgba(var(--g-shadow), 0.6); }
+.btn-danger { background: color-mix(in srgb, var(--danger) 16%, transparent); box-shadow: inset 0 1px 0 rgba(255,255,255,0.1); }
+.btn-danger:hover { background: color-mix(in srgb, var(--danger) 28%, transparent); box-shadow: 0 10px 24px -12px var(--danger); }
+.btn-outline-accent { border-radius: 11px; }
+.theme-toggle-btn { border-radius: 14px; transition: transform 0.35s var(--ease-spring), background 0.25s, box-shadow 0.35s; }
+.theme-toggle-btn:hover { transform: translateY(-2px); }
+.theme-toggle-btn.active { background: var(--gra-accent); color: var(--on-accent); box-shadow: 0 10px 24px -10px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.45); }
+
+/* toggle switch — glossy knob with a little spring */
+.switch { width: 44px; height: 25px; }
+.switch-track {
+  background: var(--g-field);
+  box-shadow: inset 0 2px 5px rgba(var(--g-shadow), 0.35), inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
+  transition: background 0.35s var(--ease-out), box-shadow 0.35s;
+}
+.switch-track::before {
+  top: 3px;
+  left: 3px;
+  width: 19px;
+  height: 19px;
+  background: linear-gradient(180deg, #fff, #dfe6ee);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.4), inset 0 -1px 2px rgba(0, 0, 0, 0.12);
+  transition: transform 0.5s var(--ease-spring), width 0.25s var(--ease-out);
+}
+.switch:hover .switch-track::before { width: 22px; }
+.switch input:checked + .switch-track { background: var(--gra-accent); box-shadow: 0 0 18px -4px var(--accent-glow), inset 0 1px 2px rgba(0,0,0,0.2); }
+.switch input:checked + .switch-track::before { transform: translateX(19px); }
+.switch:hover input:checked + .switch-track::before { transform: translateX(16px); }
+
+/* settings sidebar */
+.settings-sidebar { width: 200px; padding: 22px 12px; background: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0.015)); border-right: 1px solid color-mix(in srgb, var(--ink) 9%, transparent); }
+.settings-tab-btn { border-radius: 12px; padding: 10px 12px; position: relative; transition: background 0.3s var(--ease-out), color 0.25s, transform 0.4s var(--ease-out); }
+.settings-tab-btn:hover { transform: translateX(3px); background: var(--g-hover); }
+.settings-tab-btn.active {
+  color: var(--ink);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent) 30%, transparent), color-mix(in srgb, var(--accent-2) 12%, transparent));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.18), 0 8px 20px -12px var(--accent-glow);
+}
+.settings-tab-btn.active svg { color: var(--accent); filter: drop-shadow(0 0 6px var(--accent-glow)); }
+.settings-content { padding: 24px 28px; }
+.settings-section h4 { letter-spacing: 0.09em; font-size: 11.5px; }
+.settings-danger-zone { border-radius: 16px; }
+.update-result-box { border-radius: 14px; background: var(--g-field); box-shadow: inset 0 1px 0 rgba(255,255,255,0.08); }
+.version-pill { border-radius: 999px; }
+
+/* search / palette / trash / duplicates rows */
+.search-results .item, .cmd-palette-row, .trash-row, .bulk-move-board-item {
+  border-radius: 12px;
+  transition: background 0.25s var(--ease-out), transform 0.4s var(--ease-out), border-color 0.25s;
+}
+.cmd-palette-row:hover { background: var(--g-hover); transform: translateX(3px); }
+.trash-row { border-color: color-mix(in srgb, var(--ink) 9%, transparent); background: var(--g-field); }
+.trash-row button { border-radius: 9px; transition: all 0.25s var(--ease-out); }
+.cmd-palette-modal { padding: 14px; }
+.bulk-move-board-item:hover { background: var(--g-hover); transform: translateX(3px); }
+.wallpaper-swatch { border-radius: 16px; transition: transform 0.5s var(--ease-spring), border-color 0.25s, box-shadow 0.4s; }
+.wallpaper-swatch:hover { transform: translateY(-4px) scale(1.03); box-shadow: 0 18px 30px -14px rgba(var(--g-shadow), 0.7); }
+.wallpaper-swatch.active { box-shadow: 0 0 0 2px var(--accent), 0 14px 30px -12px var(--accent-glow); }
+.wallpaper-swatch-preview { border-radius: 12px; }
+.duplicate-group { border-bottom-color: color-mix(in srgb, var(--ink) 10%, transparent); }
+
+/* ==========================================================================
+   7 · Toasts, bulk bar, update toast
+   ========================================================================== */
+.toast {
+  padding: 11px 20px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 500;
+  --g-blur: 28px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 22px 46px -14px rgba(var(--g-shadow), 0.75);
+  transform: translateX(-50%) translateY(18px) scale(0.92);
+  transition: opacity 0.3s var(--ease-out), transform 0.6s var(--ease-spring);
+}
+.toast.show { transform: translateX(-50%) translateY(0) scale(1); }
+.toast-undo { border-radius: 999px; }
+.bulk-bar {
+  padding: 10px 14px 10px 20px;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), 0 26px 56px -16px rgba(var(--g-shadow), 0.75);
+  animation: popIn 0.6s var(--ease-spring) both;
+}
+@keyframes popIn {
+  from { opacity: 0; transform: translateX(-50%) translateY(24px) scale(0.9); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+}
+.bulk-bar .btn { padding: 8px 14px; border-radius: 999px; }
+.bulk-bar .btn-cancel { color: var(--ink); }
+.bulk-bar .btn-link { color: var(--muted); transition: color 0.2s; }
+.bulk-bar .btn-link:hover { color: var(--ink); }
+.update-progress-toast { border-radius: 18px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 22px 46px -14px rgba(var(--g-shadow), 0.7); }
+
+/* ==========================================================================
+   8 · Widgets — glass frames floating in the free-space zone
+   ========================================================================== */
+.widget-frame {
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 1px 2px rgba(var(--g-shadow), 0.3), 0 22px 44px -16px rgba(var(--g-shadow), 0.6);
+  transition: box-shadow 0.5s var(--ease-out), transform 0.5s var(--ease-out);
+}
+.widget-frame:hover { transform: translateY(-2px); }
+.widget-frame.dragging { opacity: 0.6; backdrop-filter: blur(9px) saturate(150%); -webkit-backdrop-filter: blur(9px) saturate(150%); transform: scale(1.025) rotate(-0.6deg); box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 40px 70px -18px rgba(var(--g-shadow), 0.8); }
+.widget-frame-head { border-bottom: 0; padding: 10px 14px 0; }
+.widget-frame-title { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.85; }
+.widget-clock-time {
+  font-size: 25px;
+  white-space: nowrap;
+  letter-spacing: -0.035em;
+  background: linear-gradient(120deg, var(--ink) 35%, color-mix(in srgb, var(--accent) 75%, var(--ink)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  font-variant-numeric: tabular-nums;
+}
+.widget-weather-body { color: color-mix(in srgb, var(--ink) 78%, transparent); }
+.widget-weather-temp { font-size: 26px; letter-spacing: -0.02em; }
+.widget-weather-city { font-size: 11px; opacity: 0.75; display: block; margin-top: 2px; }
+.weather-retry-btn {
+  margin-top: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  background: var(--gra-accent);
+  color: var(--on-accent);
+  box-shadow: 0 6px 16px -8px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.4);
+  transition: transform 0.3s var(--ease-spring), filter 0.2s;
+}
+.weather-retry-btn:hover { transform: translateY(-1px); filter: brightness(1.07); }
+.widget-quote-text { font-size: 14px; line-height: 1.5; }
+.widget-quote-shuffle { transition: transform 0.6s var(--ease-spring), color 0.2s; }
+.widget-quote-shuffle:hover { transform: rotate(180deg); }
+.widget-notepad textarea { line-height: 1.55; }
+
+/* ==========================================================================
+   9 · Admin panel (only mounted for signed-in admins)
+   ========================================================================== */
+.admin-modal { width: min(640px, 92vw); }
+.admin-notice {
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: 12.5px;
+  background: var(--gra-accent-faint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.admin-section { margin-top: 18px; }
+.admin-section > h4 {
+  letter-spacing: 0.09em;
+  font-size: 11.5px;
+  margin-bottom: 10px;
+  color: color-mix(in srgb, var(--ink) 82%, transparent);
+}
+.admin-kv-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 13px; }
+.admin-kv-grid .admin-kv-label { color: var(--muted); }
+.admin-kv-grid .admin-kv-value { margin: 0; color: var(--ink); user-select: text; }
+.admin-row-list { display: flex; flex-direction: column; gap: 6px; }
+.admin-list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  font-size: 13px;
+  background: var(--g-field);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+  transition: background 0.25s var(--ease-out);
+}
+.admin-list-row:hover { background: var(--g-hover); }
+.admin-list-row .admin-row-main { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.admin-list-row .admin-row-badge {
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--gra-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--ink);
+  flex: none;
+}
+.admin-list-row .btn { padding: 5px 10px; font-size: 12px; border-radius: 9px; flex: none; }
+.admin-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.admin-input-row { display: flex; gap: 8px; margin-top: 10px; }
+.admin-input-row .field-input { flex: 1 1 auto; min-width: 0; }
+
+/* wallpaper manager rows in the admin panel */
+.wp-admin-hero { display: flex; align-items: center; gap: 10px; }
+.wp-admin-thumb {
+  width: 74px;
+  height: 46px;
+  border-radius: 10px;
+  object-fit: cover;
+  background: var(--g-field);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12);
+  flex: none;
+}
+.wp-admin-meta { flex: 1 1 auto; min-width: 0; }
+.wp-admin-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-admin-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ==========================================================================
+   10 · Sign-in gate
+   ========================================================================== */
+.auth-gate {
+  background:
+    radial-gradient(60% 50% at 24% 18%, color-mix(in srgb, var(--accent) 30%, transparent), transparent 70%),
+    radial-gradient(52% 44% at 82% 84%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 72%),
+    rgba(4, 7, 14, 0.8);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  perspective: 1200px;
+}
+html[data-theme="light"] .auth-gate { background: radial-gradient(60% 50% at 24% 18%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%), radial-gradient(52% 44% at 82% 84%, color-mix(in srgb, var(--accent-2) 20%, transparent), transparent 72%), rgba(226, 234, 246, 0.8); }
+.auth-gate-card {
+  --nx: 0;
+  --ny: 0;
+  width: 392px;
+  padding: 42px 34px 34px;
+  border-radius: 32px;
+  --g-blur: 40px;
+  transform: perspective(1100px) rotateX(calc(var(--ny) * -6deg)) rotateY(calc(var(--nx) * 7deg));
+  transition: transform 0.9s var(--ease-out);
+  animation: modalIn3d 0.9s var(--ease-spring) both;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 50px 100px -28px rgba(var(--g-shadow), 0.8);
+}
+.auth-gate-card.fx-tilting { transition: transform 0.14s linear; }
+.auth-gate-logo { width: 68px; height: 68px; border-radius: 20px; margin-bottom: 20px; filter: drop-shadow(0 14px 26px var(--accent-glow)); animation: floaty 5.5s ease-in-out infinite; }
+@keyframes floaty { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-8px) rotate(2deg); } }
+.auth-gate-card h2 { font-size: 22px; letter-spacing: -0.02em; margin-bottom: 10px; }
+.auth-gate-card .btn { padding: 13px 18px; font-size: 14px; border-radius: 15px; }
+
+/* ==========================================================================
+   11 · Loading skeleton + scrollbars
+   ========================================================================== */
+.skeleton-board { border-radius: var(--r-lg); }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { border-width: 3px; background-color: color-mix(in srgb, var(--ink) 18%, transparent); }
+*::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--accent) 80%, transparent); }
+
+/* ==========================================================================
+   12 · Accessibility & performance switches
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .bg-canvas::before, .auth-gate-logo { animation: none; }
+  .board, .board:hover, .auth-gate-card { transform: none !important; }
+  .board.board-enter, .board-columns.fx-switch .board, .modal, .settings-modal-tabbed, .admin-modal, .auth-gate-card,
+  .bulk-bar, .add-board-form, .page-pill-dropdown, .board-menu-dropdown { animation-duration: 0.01ms !important; }
+}
+
+/* Lite look — set by js/fx.js on machines that can't hold a smooth frame rate
+   with live blur: same design, minus tilt, entrance animation and heavy blur. */
+.fx-lite .bg-canvas::before { animation: none; }
+.fx-lite .bg-canvas::after { display: none; }
+.fx-lite .board, .fx-lite .board:hover, .fx-lite .board.fx-tilting, .fx-lite .auth-gate-card { transform: none !important; transition: none; }
+.fx-lite { --g-blur: 8px; --g-sat: 120%; }
+.fx-lite .board::after, .fx-lite .widget-frame::after, .fx-lite .auth-gate-card::after { display: none; }
+.fx-lite .board.fx-tilting { --lift: 0px; }
+.fx-lite .board.board-enter, .fx-lite .board-columns.fx-switch .board, .fx-lite .modal, .fx-lite .admin-modal,
+.fx-lite .settings-modal-tabbed, .fx-lite .auth-gate-card, .fx-lite .bulk-bar { animation: none; }
+.fx-lite .modal-backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* Performance Mode: keep the flat, cheap look */
+.app.performance-mode .board,
+.app.performance-mode .board:hover,
+.app.performance-mode .board.fx-tilting { transform: none !important; will-change: auto; transition: none; box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 8px 20px rgba(0,0,0,0.3); }
+.app.performance-mode .board::after,
+.app.performance-mode .widget-frame::after,
+.app.performance-mode .dock-btn[data-tip]::after { display: none; }
+.app.performance-mode .board.board-enter,
+.app.performance-mode .board-columns.fx-switch .board,
+.app.performance-mode .modal,
+.app.performance-mode .admin-modal,
+.app.performance-mode .settings-modal-tabbed,
+.app.performance-mode .bulk-bar,
+.app.performance-mode .board-menu-dropdown,
+.app.performance-mode .page-pill-dropdown { animation: none; }
+.app.performance-mode .widget-frame,
+.app.performance-mode .dock,
+.app.performance-mode .pages-pills,
+.app.performance-mode .toast,
+.app.performance-mode .bulk-bar,
+.app.performance-mode .admin-modal,
+.app.performance-mode .auth-gate-card { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; background-color: rgba(20, 28, 24, 0.92); }
+.bg-canvas.performance-mode::before,
+.bg-canvas.performance-mode::after,
+.bg-canvas.tab-hidden::before { animation: none; }
+.bg-canvas.performance-mode::after { display: none; }
+.app.tab-hidden .board, .app.tab-hidden .board.fx-tilting { will-change: auto; }
+
+/* ==========================================================================
+   13 · Modal readability — the panel must beat any wallpaper
+   ========================================================================== */
+/* The shared glass recipe reads beautifully on the workspace, but behind a
+   busy wallpaper a 36px blur + a 34%-alpha tint lets the background bleed
+   straight through the settings/admin text. Modals get a much lighter blur
+   and a solid-enough base so every label stays crisp. */
+.modal,
+.settings-modal-tabbed,
+.admin-modal {
+  --g-blur: 14px;
+  background:
+    linear-gradient(150deg, var(--g-hi) 0%, var(--g-lo) 44%, color-mix(in srgb, var(--accent) 6%, transparent) 100%),
+    color-mix(in srgb, var(--accent) 4%, color-mix(in srgb, var(--g-tint) 55%, rgba(7, 11, 19, 0.82)));
+}
+html[data-theme="light"] .modal,
+html[data-theme="light"] .settings-modal-tabbed,
+html[data-theme="light"] .admin-modal {
+  background:
+    linear-gradient(150deg, var(--g-hi) 0%, var(--g-lo) 44%, color-mix(in srgb, var(--accent) 6%, transparent) 100%),
+    color-mix(in srgb, var(--accent) 4%, color-mix(in srgb, var(--g-tint) 55%, rgba(240, 245, 251, 0.88)));
+}
+/* And the backdrop dims a touch less — the panels now carry opacity on
+   their own, so the heavy screen blur behind is no longer needed. */
+.modal-backdrop {
+  -webkit-backdrop-filter: blur(7px) saturate(120%);
+  backdrop-filter: blur(7px) saturate(120%);
+}

@@ -193,10 +193,21 @@
   const listEl = document.getElementById("linkList");
   const PREVIEW_LIMIT = 8;
   links.slice(0, PREVIEW_LIMIT).forEach((link) => {
+    // Built with DOM APIs (not innerHTML): escapeHtml() above doesn't escape quotes, so a
+    // crafted URL used to be able to break out of the href="..." attribute (XSS).
+    // Only plain http(s) links are ever clickable.
+    if (!link || typeof link.url !== "string" || !/^https?:\/\//i.test(link.url)) return;
     const li = document.createElement("li");
-    li.innerHTML =
-      `<img src="${faviconFor(link.url)}" alt="" loading="lazy">` +
-      `<a href="${escapeHtml(link.url)}" target="_blank" rel="noopener">${escapeHtml(link.title || link.url)}</a>`;
+    const img = document.createElement("img");
+    img.src = faviconFor(link.url);
+    img.alt = "";
+    img.loading = "lazy";
+    const a = document.createElement("a");
+    a.href = link.url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.textContent = link.title || link.url;
+    li.append(img, a);
     listEl.appendChild(li);
   });
   if (links.length > PREVIEW_LIMIT) {

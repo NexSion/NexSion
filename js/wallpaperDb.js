@@ -4,54 +4,49 @@ const WP_DB_NAME = "nexsion_wallpaper_db",
   WP_GALLERY_STORE = "galleryWallpapers";
 
 function openWpDb() {
-  return new Promise((e, r) => {
-    const o = indexedDB.open(WP_DB_NAME, 2);
-    o.onupgradeneeded = () => {
-      o.result.objectStoreNames.contains(WP_STORE) || o.result.createObjectStore(WP_STORE), o
-        .result.objectStoreNames.contains(WP_GALLERY_STORE) || o.result.createObjectStore(
-          WP_GALLERY_STORE)
-    }, o.onsuccess = () => e(o.result), o.onerror = () => r(o.error)
-  })
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(WP_DB_NAME, 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(WP_STORE)) db.createObjectStore(WP_STORE);
+      if (!db.objectStoreNames.contains(WP_GALLERY_STORE)) db.createObjectStore(WP_GALLERY_STORE);
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => db.close(); // never block a future upgrade
+      resolve(db);
+    };
+    req.onerror = () => reject(req.error);
+    req.onblocked = () => reject(new Error("Wallpaper database is busy — close other NexSion tabs"));
+  });
+}
+
+// Runs one operation and ALWAYS closes the connection afterwards (they used to
+// pile up, one per call) and always settles (an aborted transaction used to hang).
+async function wpRun(storeName, mode, op) {
+  const db = await openWpDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(storeName, mode);
+      let result;
+      const req = op(tx.objectStore(storeName));
+      if (req) req.onsuccess = () => {
+        result = req.result;
+      };
+      tx.oncomplete = () => resolve(result);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error("Wallpaper transaction aborted"));
+    });
+  } finally {
+    db.close();
+  }
 }
 const WallpaperDB = {
-  async saveBlob(e) {
-    const r = await openWpDb();
-    return new Promise((o, n) => {
-      const t = r.transaction(WP_STORE, "readwrite");
-      t.objectStore(WP_STORE).put(e, WP_KEY), t.oncomplete = () => o(), t.onerror = () => n(
-        t.error)
-    })
-  },
-  async getBlob() {
-    const e = await openWpDb();
-    return new Promise((r, o) => {
-      const n = e.transaction(WP_STORE, "readonly").objectStore(WP_STORE).get(WP_KEY);
-      n.onsuccess = () => r(n.result || null), n.onerror = () => o(n.error)
-    })
-  },
-  async clearBlob() {
-    const e = await openWpDb();
-    return new Promise((r, o) => {
-      const n = e.transaction(WP_STORE, "readwrite");
-      n.objectStore(WP_STORE).delete(WP_KEY), n.oncomplete = () => r(), n.onerror = () => o(
-        n.error)
-    })
-  },
-  async saveGalleryBlob(e, r) {
-    const o = await openWpDb();
-    return new Promise((n, t) => {
-      const a = o.transaction(WP_GALLERY_STORE, "readwrite");
-      a.objectStore(WP_GALLERY_STORE).put(r, e), a.oncomplete = () => n(), a.onerror = () =>
-        t(a.error)
-    })
-  },
-  async getGalleryBlob(e) {
-    const r = await openWpDb();
-    return new Promise((o, n) => {
-      const t = r.transaction(WP_GALLERY_STORE, "readonly").objectStore(WP_GALLERY_STORE)
-        .get(e);
-      t.onsuccess = () => o(t.result || null), t.onerror = () => n(t.error)
-    })
-  }
+  saveBlob: blob => wpRun(WP_STORE, "readwrite", s => s.put(blob, WP_KEY)).then(() => undefined),
+  getBlob: () => wpRun(WP_STORE, "readonly", s => s.get(WP_KEY)).then(r => r || null),
+  clearBlob: () => wpRun(WP_STORE, "readwrite", s => s.delete(WP_KEY)).then(() => undefined),
+  saveGalleryBlob: (id, blob) => wpRun(WP_GALLERY_STORE, "readwrite", s => s.put(blob, id)).then(
+    () => undefined),
+  getGalleryBlob: id => wpRun(WP_GALLERY_STORE, "readonly", s => s.get(id)).then(r => r || null)
 };
 self.WallpaperDB = WallpaperDB;

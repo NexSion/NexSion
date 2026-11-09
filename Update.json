@@ -1,6 +1,6 @@
 {
-  "latestVersion": "3.8.1",
-  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.8.1/NexSion_v3.8.1.zip",
-  "notes": "- CRITICAL FIX: sign-in could, in rare cases, overwrite your entire cloud backup with empty/default data if the first sync check after signing in failed. If you were affected: do not sign in again until you've recovered your data from another device, an exported backup file, or Firebase support — update first, then see the extension README for recovery steps\n- Added a second safeguard that refuses to ever push near-empty local data over a cloud backup that has real content in it",
-  "sha256": "33332d1f11ffd8ac5e88e4ca15ff15962fc4839c79698819b8edd8754841aed4"
+  "latestVersion": "3.11.6",
+  "zipUrl": "https://github.com/NexSion/NexSion/releases/download/v3.11.6/NexSion_v3.11.6.zip",
+  "notes": "- Optimized (logic only — the look, the layout and every effect are exactly as before): the wallpaper catalog fetch, the cloud pull, the realtime sync start and the update check all wait for the first idle moment after your boards are on screen instead of competing with the startup render\n- Optimized: all startup scripts now load deferred and the font servers are preconnected early — the first paint arrives sooner with zero visual change\n- Optimized: the realtime sync poll now prevents overlapping in-flight checks (one wire round trip at a time) and stretches its clean-check interval slightly (8s base, up to 90s when idle) — same freshness in practice, less network and CPU on busy tabs\n- Optimized: the old 4-second fixed update-check timer now yields to the app instead of interrupting startup work\n- Reverted the previous build 3.11.5 visual experiments: default blur, saturation, fx-lite thresholds and video pause behaviour are back exactly like 3.11.4; performance differences you notice now come from scheduling, not from the design",
+  "sha256": "551b5881e9c711794a05f66e5dd8948c316255a643594da527e6c31416326061"
 }

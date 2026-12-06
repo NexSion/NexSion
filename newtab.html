@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <title>NexSion</title>
+<script src="js/bootPaint.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -21,6 +22,18 @@
     <div class="silk-lines"></div>
     <div class="particles" id="particles"></div>
     <div class="vignette"></div>
+  </div>
+
+  <!-- "Getting everything ready" screen — only shown on cold starts (js/bootGate.js) -->
+  <div class="boot-gate hidden" id="bootGate" role="status" aria-live="polite" aria-busy="false">
+    <div class="boot-card">
+      <img src="icons/icon128.png" class="boot-logo" alt="" />
+      <h2 class="boot-title">Setting up your workspace</h2>
+      <p class="boot-sub">Getting everything ready for you</p>
+      <div class="boot-now"></div>
+      <div class="boot-bar"><div class="boot-bar-fill"></div></div>
+      <ul class="boot-steps"></ul>
+    </div>
   </div>
 
   <!-- Mandatory sign-in gate — blocks the app entirely until signed in -->
@@ -467,10 +480,23 @@
           <input type="text" id="wallpaperUrlInput" class="field-input" placeholder="https://example.com/your-image-or-video.jpg" />
           <button class="btn btn-primary" id="wallpaperUrlSaveBtn">Use</button>
         </div>
+        <div class="wp-url-progress hidden" id="wallpaperUrlProgress">
+          <div class="wp-url-progress-top">
+            <span id="wallpaperUrlProgressLabel">Downloading… 0%</span>
+            <button class="wp-url-cancel" id="wallpaperUrlCancelBtn" type="button">Cancel</button>
+          </div>
+          <div class="wallpaper-download-progress"><div class="wallpaper-download-bar" id="wallpaperUrlProgressBar"></div></div>
+        </div>
+        <div class="wp-url-status hidden" id="wallpaperUrlStatus">
+          <span id="wallpaperUrlStatusText"></span>
+          <button class="wp-url-link-btn hidden" id="wallpaperUrlAllowBtn" type="button">Save a copy here</button>
+        </div>
         <p class="muted" style="margin-top:6px;">
-          Paste a link to an image or video you already have hosted somewhere (Imgur, Google Drive
-          share link, your own site, etc). It's just a short link, so it fits easily in the free
-          sync storage and follows you to other devices when you sign in there.
+          Paste a direct link to an image or a video file (.mp4 / .webm). A video is downloaded by
+          NexSion itself and kept on this device as your live wallpaper; only the short link is
+          saved to your account, so when you sign in on another browser it downloads again
+          automatically. If a video is too heavy for your computer, NexSion can make a lighter copy.
+          Links to pages (YouTube, Vimeo, Google Drive) won't work — they aren't video files.
         </p>
         </div>
         <div class="wallpaper-section-head" style="margin-top:16px;">
@@ -701,10 +727,12 @@
   <script defer src="js/config.js"></script>
   <script defer src="js/cloudSync.js"></script>
   <script defer src="js/wallpaperDb.js"></script>
+  <script defer src="js/wallpaperManager.js"></script>
   <script defer src="js/storage.js"></script>
   <script defer src="js/auth.js"></script>
   <script defer src="js/updater.js"></script>
   <script defer src="js/admin.js"></script>
+  <script defer src="js/bootGate.js"></script>
   <script defer src="js/app.js"></script>
   <script defer src="js/fx.js"></script>
 </body>

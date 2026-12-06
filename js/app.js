@@ -231,7 +231,11 @@ async function loadAll() {
       state.activePageId = state.pages[0]?.id || null), appEl.classList.toggle("privacy", !!state
       .settings.privacyMode), appEl.classList.toggle("performance-mode", !!state.settings
       .performanceMode), bgCanvasEl.classList.toggle("performance-mode", !!state.settings
-      .performanceMode), document.documentElement.dataset.theme = state.settings.theme || "dark"
+      .performanceMode), document.documentElement.dataset.theme = state.settings.theme || "dark",
+    // Mirror the theme for js/bootPaint.js so the next new tab never flashes the wrong one.
+    self.WallpaperManager?.bootCacheSet({
+      theme: document.documentElement.dataset.theme
+    })
 }
 // Performance fix: bulk actions (e.g. restoring 20 links) fired refresh() once per
 // item, stacking full re-renders. Concurrent calls now share a single in-flight
@@ -258,8 +262,20 @@ async function refresh() {
   return refreshInFlight;
 }
 
+// Cold-start gate (js/bootGate.js): while the "getting everything ready" screen is up, bootPhaseHook
+// labels the real phases of this refresh. It is null on every normal refresh, so nothing changes there.
+let bootPhaseHook = null;
+const bootPhase = id => bootPhaseHook ? bootPhaseHook(id) : undefined;
+
 async function refreshNow() {
-  await loadAll(), rebuildWallpaperCatalog(), renderPages(), await renderBoards(), await applyWallpaper(),
+  await bootPhase("boards");
+  await loadAll(), rebuildWallpaperCatalog(), renderPages(), await renderBoards();
+  await bootPhase("wallpaper");
+  await applyWallpaper();
+  // Only while the gate is up: let the wallpaper actually show its first frame (max 5s) before
+  // revealing the page, so it never opens on a bare background that pops in a second later.
+  bootPhaseHook && await waitWallpaperReady(5000);
+  await bootPhase("custom");
   applyAccentColor(), renderWidgetsBar(), reconcileReminders();
   try {
     chrome.runtime.sendMessage({
@@ -1948,22 +1964,132 @@ async function renderAuth() {
   const e = await Store.getUser();
   e ? (signInBtn.classList.add("hidden"), userChip.classList.remove("hidden"), userAvatar.src = e
     .picture || "icons/icon48.png", userName.textContent = e.name, hideAuthGate()) : (signInBtn
-    .classList.remove("hidden"), userChip.classList.add("hidden"), showAuthGate());
+    .classList.remove("hidden"), userChip.classList.add("hidden"), showAuthGate(),
+    // a different person may sign in next: forget this account's poster frame and warm flag
+    self.WallpaperManager?.bootCacheClear(), clearWarm());
   // The admin dock button exists only for admins — and only for the signed-in email,
   // so signing out (or switching accounts) can never leave it lying around.
   await syncAdminDockVisibility()
 }
+// ---- Cold-start gate: when it appears -------------------------------------------------------
+// A start is "cold" when this browser has never finished setting up THIS account (first sign-in,
+// new device, reinstall, cleared storage, switched account). Then the home page waits behind the
+// "getting everything ready" screen until the cloud data, boards and wallpaper have really arrived.
+// Every later open is "warm": no gate, instant paint from cache.
+const BOOT_WARM_KEY = "nexsion_boot_warm_v1";
+const BOOT_PLAN = [{
+  id: "session",
+  label: "Verifying your session"
+}, {
+  id: "server",
+  label: "Connecting to server"
+}, {
+  id: "boards",
+  label: "Synchronizing your boards"
+}, {
+  id: "wallpaper",
+  label: "Preparing your wallpaper"
+}, {
+  id: "custom",
+  label: "Getting your customized data"
+}];
+
+async function isColdStart() {
+  try {
+    const st = await chrome.storage.local.get([BOOT_WARM_KEY, "cs_owner_uid"]);
+    return !st[BOOT_WARM_KEY] || !st.cs_owner_uid || st[BOOT_WARM_KEY] !== st.cs_owner_uid;
+  } catch {
+    return false; // can't tell → never block the page on a guess
+  }
+}
+async function markWarm() {
+  try {
+    const owner = (await chrome.storage.local.get("cs_owner_uid")).cs_owner_uid;
+    owner && await chrome.storage.local.set({
+      [BOOT_WARM_KEY]: owner
+    });
+  } catch {}
+}
+async function clearWarm() {
+  try {
+    await chrome.storage.local.remove(BOOT_WARM_KEY);
+  } catch {}
+}
+
+// The first load of a signed-in start. Warm: exactly what it always was. Cold: the same work, but
+// behind the gate, with the network pull done up front instead of at idle.
+// Returns "signedOut" when the saved session turned out to be dead, otherwise undefined.
+async function runStartupLoad() {
+  const G = self.BootGate;
+  if (!(await isColdStart()) || !G || !G.start(BOOT_PLAN, {
+      title: "Setting up your workspace",
+      subtitle: "Getting everything ready for you"
+    })) {
+    await CloudSync.adoptLegacyOwner().catch(() => {});
+    await refresh();
+    return;
+  }
+  bootPhaseHook = id => G.mark(id);
+  try {
+    const sess = await G.step("session", async () => {
+      await CloudSync.adoptLegacyOwner().catch(() => {});
+      return CloudSync.getIdToken(); // really validates (and if needed refreshes) the saved session
+    }, {
+      timeoutMs: 6000
+    });
+    if (sess.ok && null === sess.value) {
+      await G.abort();
+      return "signedOut";
+    }
+    const server = await G.step("server", () => CloudSync.pullLatest(), {
+      timeoutMs: 8000
+    });
+    // A slow server must not hold the page: carry on with what's on this device, and apply the
+    // cloud copy the moment it does arrive.
+    server.timedOut && server.pending.then(r => r && r.applied && refresh()).catch(() => {});
+    await refresh(); // marks boards → wallpaper → custom as it goes
+    await G.finish();
+    await markWarm();
+  } catch (err) {
+    await G.abort();
+    throw err; // the normal startup error handling (recovery banner) takes over
+  } finally {
+    bootPhaseHook = null;
+  }
+}
+
 async function performSignIn(e) {
   const t = e ? gateSignInBtn : signInBtn;
   t.disabled = !0;
   try {
-    const e = await Auth.signIn();
+    let gated = !1;
+    const e = await Auth.signIn({
+      // Once Google has handed back the account, the rest is the same real work the cold-start gate shows.
+      onPhase: phase => {
+        if ("verifying" === phase && !gated) {
+          gated = !!self.BootGate && self.BootGate.start(BOOT_PLAN, {
+            title: "Signing you in",
+            subtitle: "Setting up your workspace"
+          });
+          gated && self.BootGate.mark("session");
+        } else "connecting" === phase && gated && self.BootGate.mark("server");
+      }
+    });
     seededThisSession = !1; // a fresh account on a wiped device needs its starter page again
+    gated && (bootPhaseHook = id => self.BootGate.mark(id));
+    try {
+      await renderAuth(), await refresh();
+      gated && await self.BootGate.finish();
+      await markWarm();
+    } finally {
+      bootPhaseHook = null;
+    }
     toast(e.isNewAccount ? `Welcome, ${e.name}! Your boards will sync from here on.` :
-        `Welcome back, ${e.name}!`), await renderAuth(), await refresh(), CloudSync
+        `Welcome back, ${e.name}!`), CloudSync
       .startRealtimeSync(() => refresh()), e.isNewAccount &&
       await maybeStartOnboarding()
   } catch (t) {
+    self.BootGate && self.BootGate.abort();
     console.error(t);
     const raw = String(t && t.message || ""),
       msg = /cancell?ed|did not approve|closed|user denied/i.test(raw) ? "Sign-in cancelled" : raw && raw
@@ -2840,36 +2966,298 @@ async function applyWallpaper(force = false) {
   return applyWallpaperNow();
 }
 
+// ---- wallpaper readiness (the cold-start gate waits on this) --------------------------------
+let wallpaperReady = Promise.resolve();
+let wallpaperApplyToken = 0; // bumped on every apply; late async work for an older wallpaper checks it and bails
+
+function whenWallpaperMediaReady(el, done) {
+  const isVideo = "VIDEO" === el.tagName;
+  if (isVideo ? el.readyState >= 2 : el.complete && el.naturalWidth) return void done();
+  const ev = isVideo ? "loadeddata" : "load",
+    fin = () => {
+      el.removeEventListener(ev, fin);
+      el.removeEventListener("error", fin);
+      done();
+    };
+  el.addEventListener(ev, fin);
+  el.addEventListener("error", fin);
+}
+
+function waitWallpaperReady(maxMs) {
+  return Promise.race([wallpaperReady, new Promise(resolve => setTimeout(resolve, maxMs))]);
+}
+
+// ---- link wallpapers (a video the user pasted a link to) -------------------------------------
+// Only the link is synced (settings.wallpaperCloudUrl). Each device keeps its own downloaded copy
+// in IndexedDB and rebuilds it from the link: it plays the link straight away, saves a copy in the
+// background, and uses the saved copy from then on.
+let customWallpaper = null; // { key, url, record|null } — the active link wallpaper, for the status line / optimizer
+let wallpaperCacheState = { state: "idle" }; // idle | downloading(pct) | cached | unavailable(reason) | failed(reason)
+let wallpaperOptimizeState = { state: "idle" }; // idle | running(pct) | done | failed(reason)
+let optimizeAbort = null;
+let lagCheckToken = -1;
+let streamWatch = null;
+
+function showStreamedWallpaper(kind, url) {
+  if ("video" === kind) {
+    bgWallpaperVideo.src !== url && (bgWallpaperVideo.src = url);
+    showWallpaperMedia(bgWallpaperVideo, bgWallpaperImg);
+    bgWallpaperVideo.play?.().catch(() => {});
+  } else {
+    bgWallpaperImg.src = url;
+    showWallpaperMedia(bgWallpaperImg, bgWallpaperVideo);
+  }
+}
+
+// A link that won't load (404, expired, hot-link blocked) must not leave a black screen.
+bgWallpaperVideo.addEventListener("error", () => {
+  const w = streamWatch;
+  if (!w || w.token !== wallpaperApplyToken || bgWallpaperVideo.getAttribute("src") !== w.url) return;
+  streamWatch = null;
+  hideWallpaperMedia();
+  bgCanvasEl.classList.remove("has-wallpaper");
+  appEl.classList.remove("bg-canvas-has-wallpaper");
+  bgCanvasEl.dataset.preset = "blue";
+  wallpaperCacheState = { state: "failed", reason: "http" };
+  updateWallpaperUrlStatus();
+  toast("Couldn't load your wallpaper link — showing the default for now");
+});
+// Belt and braces for looping: a recorded (optimized) file that ever reports "ended" restarts itself.
+bgWallpaperVideo.addEventListener("ended", () => {
+  bgWallpaperVideo.currentTime = 0;
+  bgWallpaperVideo.play?.().catch(() => {});
+});
+
+function savePosterFrom(el) {
+  try {
+    if (!el.currentSrc || !el.currentSrc.startsWith("blob:")) return; // a cross-origin stream would taint the canvas
+    const poster = self.WallpaperManager.capturePoster(el);
+    poster && self.WallpaperManager.bootCacheSet({ poster });
+  } catch {}
+}
+
+async function applyCustomVideoWallpaper(url, token) {
+  const WM = self.WallpaperManager,
+    chk = WM.checkUrl(url, { mode: "stream" });
+  if (!chk.ok) return customWallpaper = null, false; // a junk link that arrived from the cloud is ignored, never played
+  let key = null,
+    rec = null;
+  try {
+    key = await WM.urlKey(chk.url);
+    rec = await self.WallpaperDB.getCustom(key);
+  } catch (err) {
+    console.warn("[NexSion] Couldn't read the saved link wallpaper:", err);
+  }
+  if (token !== wallpaperApplyToken) return false;
+  if (rec && rec.blob) { // saved copy on this device — instant, offline-safe
+    currentWallpaperObjectUrl = URL.createObjectURL(rec.blob);
+    bgWallpaperVideo.src = currentWallpaperObjectUrl;
+    showWallpaperMedia(bgWallpaperVideo, bgWallpaperImg);
+    bgWallpaperVideo.play?.().catch(() => {});
+    customWallpaper = { key, url: chk.url, record: rec };
+    wallpaperCacheState = { state: "cached" };
+    scheduleLagCheck(token);
+    return true;
+  }
+  // No copy here yet (new browser after sign-in, or the cache was cleared): play the link right away
+  // so the home page is never bare, and save a copy in the background.
+  showStreamedWallpaper("video", chk.url);
+  streamWatch = { url: chk.url, token };
+  customWallpaper = { key, url: chk.url, record: null };
+  cacheCustomWallpaperInBackground(chk.url, token);
+  return true;
+}
+
+function cacheCustomWallpaperInBackground(url, token) {
+  const WM = self.WallpaperManager,
+    chk = WM.checkUrl(url, { mode: "download" });
+  if (!chk.ok) { // e.g. an old http:// link — streaming is all it can do
+    wallpaperCacheState = { state: "unavailable", reason: chk.reason };
+    return void updateWallpaperUrlStatus();
+  }
+  wallpaperCacheState = { state: "downloading", pct: 0 };
+  updateWallpaperUrlStatus();
+  idleAfterStartup(() => {
+    if (token !== wallpaperApplyToken) return;
+    cacheCustomWallpaper(chk.url, token);
+  });
+}
+
+// Shared by the background caching and the "Save a copy here" button.
+async function cacheCustomWallpaper(url, token) {
+  const WM = self.WallpaperManager;
+  let lastPct = -2;
+  wallpaperCacheState = { state: "downloading", pct: 0 };
+  updateWallpaperUrlStatus();
+  const res = await WM.ensureCached(url, {
+    onProgress: pct => {
+      if (token !== wallpaperApplyToken || pct === lastPct) return;
+      lastPct = pct;
+      wallpaperCacheState = { state: "downloading", pct };
+      updateWallpaperUrlStatus();
+    }
+  });
+  if (token !== wallpaperApplyToken) return res;
+  if (res.ok && "video" === res.kind) {
+    customWallpaper && customWallpaper.url === url && (customWallpaper.record = res.record);
+    wallpaperCacheState = { state: "cached" };
+    scheduleLagCheck(token);
+  } else {
+    wallpaperCacheState = { state: res.ok ? "failed" : (res.reason === "cors" || res.reason === "denied") ? "unavailable" : "failed", reason: res.ok ? "notvideo" : res.reason };
+  }
+  updateWallpaperUrlStatus();
+  return res;
+}
+
+function cacheGalleryWallpaperInBackground(galleryId) {
+  idleAfterStartup(() => {
+    ensureGalleryBlobAvailable(galleryId).catch(() => {});
+  });
+}
+
+// ---- smoothness: only a heavy video that is visibly dropping frames gets a lighter copy --------
+function scheduleLagCheck(token) {
+  if (lagCheckToken === token) return;
+  lagCheckToken = token;
+  const arm = () => setTimeout(() => runLagCheck(token), 7000);
+  !bgWallpaperVideo.paused && bgWallpaperVideo.readyState >= 3 ? arm() : bgWallpaperVideo.addEventListener("playing", arm, { once: true });
+}
+
+async function runLagCheck(token) {
+  const WM = self.WallpaperManager,
+    cw = customWallpaper;
+  if (token !== wallpaperApplyToken || !cw || !cw.record || document.hidden || state.settings.performanceMode) return;
+  const rec = cw.record;
+  if (rec.optimized || rec.optimizeTried || "running" === wallpaperOptimizeState.state) return;
+  if (!WM.isHeavy(rec) || !WM.canOptimize(rec) || !WM.looksLaggy(bgWallpaperVideo)) return;
+  await optimizeCustomWallpaper(cw, token);
+}
+
+async function optimizeCustomWallpaper(cw, token) {
+  const WM = self.WallpaperManager;
+  optimizeAbort = new AbortController();
+  wallpaperOptimizeState = { state: "running", pct: 0 };
+  updateWallpaperUrlStatus();
+  toast("This wallpaper is heavy for your computer — making a lighter copy in the background");
+  // The playing wallpaper is exactly what is struggling: freeze it on its current frame while the copy is
+  // made so the machine's whole decoder budget goes to that (resumes below, or via the swap).
+  bgWallpaperVideo.pause?.();
+  let lastPct = -1;
+  try {
+    const out = await WM.optimize(cw.record.blob, cw.record, {
+      signal: optimizeAbort.signal,
+      onProgress: pct => {
+        if (pct === lastPct) return;
+        lastPct = pct;
+        wallpaperOptimizeState = { state: "running", pct };
+        updateWallpaperUrlStatus();
+      }
+    });
+    const saved = await WM.storeOptimized(cw.key, out);
+    saved && (cw.record = saved);
+    wallpaperOptimizeState = { state: "done" };
+    token === wallpaperApplyToken && await crossfadeWallpaperVideoTo(out.blob);
+    toast("Wallpaper optimized — smoother playback");
+  } catch (err) {
+    wallpaperOptimizeState = { state: "failed", reason: err && err.reason || "error" };
+    await WM.markOptimizeTried(cw.key, err && err.reason); // never retry in a loop
+    console.warn("[NexSion] Wallpaper optimization skipped:", err);
+  } finally {
+    optimizeAbort = null;
+    updateWallpaperUrlStatus();
+    "block" === bgWallpaperVideo.style.display && !document.hidden && bgWallpaperVideo.play?.().catch(() => {});
+  }
+}
+
+async function crossfadeWallpaperVideoTo(blob) {
+  const next = URL.createObjectURL(blob),
+    prev = currentWallpaperObjectUrl;
+  bgWallpaperVideo.style.transition = "opacity .35s ease";
+  bgWallpaperVideo.style.opacity = "0";
+  await new Promise(resolve => setTimeout(resolve, 370));
+  currentWallpaperObjectUrl = next;
+  bgWallpaperVideo.src = next;
+  await new Promise(resolve => {
+    bgWallpaperVideo.addEventListener("loadeddata", resolve, { once: true });
+    bgWallpaperVideo.addEventListener("error", resolve, { once: true });
+    setTimeout(resolve, 3000);
+  });
+  bgWallpaperVideo.play?.().catch(() => {});
+  bgWallpaperVideo.style.opacity = "1";
+  prev && URL.revokeObjectURL(prev);
+  setTimeout(() => {
+    bgWallpaperVideo.style.transition = "";
+    bgWallpaperVideo.style.opacity = "";
+  }, 400);
+}
+
 async function applyWallpaperNow() {
   const e = state.settings,
-    t = "image" === e.wallpaperType || "video" === e.wallpaperType;
-  currentWallpaperObjectUrl && (URL.revokeObjectURL(currentWallpaperObjectUrl),
-    currentWallpaperObjectUrl = null);
-  let a = !1;
-  // wallpaperLocal is a per-device flag, so it is NOT synced. A gallery wallpaper chosen on
-  // another device arrives as just a gallery id — treat that as "local" too, so it is
-  // (re)downloaded here instead of silently showing no wallpaper.
-  if (t && (e.wallpaperLocal || e.wallpaperGalleryId)) {
-    let t = null;
-    try {
-      t = e.wallpaperGalleryId ? await self.WallpaperDB.getGalleryBlob(e.wallpaperGalleryId) :
-        await self.WallpaperDB.getBlob()
-    } catch (e) {
-      console.warn("[NexSion] Couldn't read wallpaper from IndexedDB:", e)
-    }!t && e.wallpaperGalleryId && (t = await ensureGalleryBlobAvailable(e.wallpaperGalleryId));
-    t && (currentWallpaperObjectUrl = URL.createObjectURL(t), a = !0, "video" === e
-      .wallpaperType ? (bgWallpaperVideo.src = currentWallpaperObjectUrl, showWallpaperMedia(
-        bgWallpaperVideo, bgWallpaperImg), bgWallpaperVideo.play?.().catch(() => {})) : (
-        bgWallpaperImg.src = currentWallpaperObjectUrl, showWallpaperMedia(bgWallpaperImg,
-          bgWallpaperVideo)))
-  } else t && e.wallpaperCloudUrl && (a = !0, "video" === e.wallpaperType ? (bgWallpaperVideo
-    .src !== e.wallpaperCloudUrl && (bgWallpaperVideo.src = e.wallpaperCloudUrl),
-    showWallpaperMedia(bgWallpaperVideo, bgWallpaperImg), bgWallpaperVideo.play?.().catch(
-    () => {})) : (bgWallpaperImg.src = e.wallpaperCloudUrl, showWallpaperMedia(bgWallpaperImg,
-    bgWallpaperVideo)));
-  a || (hideWallpaperMedia(), bgCanvasEl.dataset.preset = "blue"), bgCanvasEl.classList.toggle(
-      "has-wallpaper", a), appEl.classList.toggle("bg-canvas-has-wallpaper", a), appEl.classList
-    .add("visuals-ready")
+    isMedia = "image" === e.wallpaperType || "video" === e.wallpaperType,
+    token = ++wallpaperApplyToken;
+  let resolveReady;
+  wallpaperReady = new Promise(resolve => resolveReady = resolve);
+  currentWallpaperObjectUrl && (URL.revokeObjectURL(currentWallpaperObjectUrl), currentWallpaperObjectUrl = null);
+  streamWatch = null;
+  customWallpaper = null;
+  wallpaperCacheState = { state: "idle" };
+  let shown = false;
+  try {
+    // wallpaperLocal is a per-device flag, so it is NOT synced. A gallery wallpaper chosen on
+    // another device arrives as just a gallery id — treat that as "local" too.
+    if (isMedia && (e.wallpaperLocal || e.wallpaperGalleryId)) {
+      let blob = null;
+      try {
+        blob = e.wallpaperGalleryId ? await self.WallpaperDB.getGalleryBlob(e.wallpaperGalleryId) :
+          await self.WallpaperDB.getBlob()
+      } catch (err) {
+        console.warn("[NexSion] Couldn't read wallpaper from IndexedDB:", err)
+      }
+      if (token !== wallpaperApplyToken) return;
+      if (blob) {
+        currentWallpaperObjectUrl = URL.createObjectURL(blob);
+        shown = true;
+        "video" === e.wallpaperType ? (bgWallpaperVideo.src = currentWallpaperObjectUrl, showWallpaperMedia(
+          bgWallpaperVideo, bgWallpaperImg), bgWallpaperVideo.play?.().catch(() => {})) : (bgWallpaperImg
+          .src = currentWallpaperObjectUrl, showWallpaperMedia(bgWallpaperImg, bgWallpaperVideo))
+      } else if (e.wallpaperGalleryId) {
+        // Chosen on another device and not downloaded here yet. The page no longer waits for the
+        // download: the CDN copy plays straight away and a saved copy is made in the background.
+        shown = true;
+        showStreamedWallpaper(e.wallpaperType, NEXSION_WALLPAPER_CDN_BASE + e.wallpaperGalleryId);
+        cacheGalleryWallpaperInBackground(e.wallpaperGalleryId);
+      }
+    } else if (isMedia && e.wallpaperCloudUrl) {
+      if ("video" === e.wallpaperType) {
+        shown = await applyCustomVideoWallpaper(e.wallpaperCloudUrl, token);
+        if (token !== wallpaperApplyToken) return;
+      } else if (self.WallpaperManager.checkUrl(e.wallpaperCloudUrl, { mode: "stream" }).ok) {
+        shown = true;
+        showStreamedWallpaper("image", e.wallpaperCloudUrl);
+      }
+    }
+    shown || (hideWallpaperMedia(), bgCanvasEl.dataset.preset = "blue");
+    bgCanvasEl.classList.toggle("has-wallpaper", shown);
+    appEl.classList.toggle("bg-canvas-has-wallpaper", shown);
+    appEl.classList.add("visuals-ready");
+    if (shown) {
+      const el = "video" === e.wallpaperType ? bgWallpaperVideo : bgWallpaperImg;
+      whenWallpaperMediaReady(el, () => {
+        resolveReady();
+        document.getElementById("nexsionBootPoster")?.remove(); // the real wallpaper is showing — drop the placeholder frame
+        token === wallpaperApplyToken && el === bgWallpaperVideo && savePosterFrom(el);
+      });
+    } else {
+      self.WallpaperManager.bootCacheSet({ poster: null });
+      document.getElementById("nexsionBootPoster")?.remove();
+    }
+    "video" === e.wallpaperType && shown || self.WallpaperManager.bootCacheSet({ poster: null });
+    updateWallpaperUrlStatus();
+  } finally {
+    // never leave the gate waiting on something that can no longer happen
+    shown || resolveReady();
+    setTimeout(resolveReady, 6000);
+  }
 }
 let previewingWallpaper = null;
 
@@ -3038,7 +3426,7 @@ function updateThemeButtons() {
     "light" === e)
 }
 document.getElementById("styleBtn").addEventListener("click", () => {
-  updateThemeButtons(), renderWallpaperGrids(), syncColorPickers(), renderChromeThemeSuggestion(
+  updateThemeButtons(), renderWallpaperGrids(), updateWallpaperUrlStatus(), syncColorPickers(), renderChromeThemeSuggestion(
       null != state.settings.accentHueDeg ? {
         hueDeg: state.settings.accentHueDeg,
         mood: state.settings.accentMood,
@@ -3138,29 +3526,128 @@ function spawnParticles() {
       .setProperty("--drift", 60 * Math.random() - 30 + "px"), e.appendChild(t)
   }
 }
-document.getElementById("wallpaperUrlSaveBtn").addEventListener("click", async () => {
-  if (state.settings.performanceMode) return void toast(
-    "Turn off Performance Mode to change your wallpaper");
-  const e = wallpaperUrlInput.value.trim();
-  if (!e) return void wallpaperUrlInput.focus();
-  let t;
-  try {
-    const u = new URL(e);
-    if (!["http:", "https:"].includes(u.protocol)) return void toast("Wallpaper links must start with http:// or https://");
-    t = u.toString()
-  } catch {
-    return void toast("That doesn't look like a valid URL")
-  }
-  const a = /\.(mp4|webm|mov)(\?.*)?$/i.test(t);
+// ---- Wallpaper link: "Use" ---------------------------------------------------------------------
+// A picture link is just saved (it's tiny). A video link is downloaded by the extension itself,
+// checked, kept on this device, and only the LINK is saved to the account — other browsers rebuild
+// their own copy from it after sign-in (see applyCustomVideoWallpaper).
+let wallpaperUrlJob = null; // AbortController of a download that is running right now
+
+function setWallpaperUrlProgress(pct) {
+  const bar = document.getElementById("wallpaperUrlProgressBar"),
+    label = document.getElementById("wallpaperUrlProgressLabel");
+  if (pct < 0) bar.style.width = "35%", label.textContent = "Downloading…";
+  else bar.style.width = pct + "%", label.textContent = pct <= 0 ? "Connecting…" : pct >= 100 ?
+    "Checking the video…" : `Downloading… ${pct}%`
+}
+
+function setWallpaperUrlBusy(busy) {
+  document.getElementById("wallpaperUrlProgress").classList.toggle("hidden", !busy);
+  document.getElementById("wallpaperUrlSaveBtn").disabled = busy;
+  wallpaperUrlInput.disabled = busy;
+  busy && setWallpaperUrlProgress(0)
+}
+
+async function useWallpaperLinkAsStream(url, isVideo, message) {
   await Store.setSettings({
-      wallpaperType: a ? "video" : "image",
-      wallpaperCloudUrl: t,
-      wallpaperGalleryId: "", // otherwise the previous gallery wallpaper would still win
-      wallpaperLocal: !1
-    }), state.settings = await Store.getSettings(), await applyWallpaper(!0), toast(
-      "Wallpaper set — this link will follow you to other devices"),
-    await extractAndSaveAccentFromUrl(t, a), scheduleAutoReload()
-}), document.getElementById("closeShareCodeModal").addEventListener("click", () => closeModal(
+    wallpaperType: isVideo ? "video" : "image",
+    wallpaperCloudUrl: url,
+    wallpaperGalleryId: "", // otherwise the previous gallery wallpaper would still win
+    wallpaperLocal: !1
+  }), state.settings = await Store.getSettings(), await applyWallpaper(!0), toast(message ||
+    "Wallpaper set — this link will follow you to other devices"), await extractAndSaveAccentFromUrl(url,
+    isVideo), scheduleAutoReload()
+}
+
+async function wallpaperUrlUse() {
+  const WM = self.WallpaperManager;
+  if (state.settings.performanceMode) return void toast("Turn off Performance Mode to change your wallpaper");
+  const raw = wallpaperUrlInput.value.trim();
+  if (!raw) return void wallpaperUrlInput.focus();
+  const asStream = WM.checkUrl(raw, {
+    mode: "stream"
+  });
+  if (!asStream.ok) return void toast(WM.friendly(asStream.reason));
+  const url = asStream.url,
+    looksVideo = /\.(mp4|webm|mov)(\?.*)?$/i.test(url);
+  if (WM.looksLikeImageUrl(url)) return void await useWallpaperLinkAsStream(url, !1);
+  if (!WM.checkUrl(url, {
+      mode: "download"
+    }).ok) // http:// and LAN links can be played but not downloaded
+    return void await useWallpaperLinkAsStream(url, looksVideo,
+      "Wallpaper set — this link will stream (it can't be saved on this device)");
+  // First await on purpose: Chrome only shows its permission prompt while the click is still fresh.
+  // Saying no is fine — a server that allows cross-site downloads works without it.
+  await WM.requestAccess(url);
+  const ctl = new AbortController;
+  wallpaperUrlJob = ctl, setWallpaperUrlBusy(!0);
+  let res;
+  try {
+    res = await WM.ensureCached(url, {
+      signal: ctl.signal,
+      onProgress: setWallpaperUrlProgress
+    })
+  } finally {
+    wallpaperUrlJob = null, setWallpaperUrlBusy(!1)
+  }
+  if (res.ok && "image" === res.kind) return void await useWallpaperLinkAsStream(url, !1);
+  if (!res.ok) {
+    // The site refuses downloads from extensions, but a plain <video> can still play a real video link.
+    if ("cors" === res.reason && looksVideo) return void await useWallpaperLinkAsStream(url, !0,
+      "Wallpaper set — that site doesn't allow saving a copy, so it will stream");
+    return void toast(WM.friendly(res.reason))
+  }
+  await Store.setSettings({
+    wallpaperType: "video",
+    wallpaperCloudUrl: url,
+    wallpaperGalleryId: "",
+    wallpaperLocal: !1
+  }), state.settings = await Store.getSettings(), await applyWallpaper(!0), toast(res.fromCache ?
+    "Wallpaper set" : "Wallpaper saved — it'll download again by itself on your other devices"),
+  await applyPaletteFromLiveBackground("video"), scheduleAutoReload()
+}
+
+// One line under the URL box that says what is really going on with the link wallpaper.
+function updateWallpaperUrlStatus() {
+  const box = document.getElementById("wallpaperUrlStatus");
+  if (!box) return;
+  const text = document.getElementById("wallpaperUrlStatusText"),
+    btn = document.getElementById("wallpaperUrlAllowBtn"),
+    cw = customWallpaper,
+    WM = self.WallpaperManager;
+  if (!cw) return void box.classList.add("hidden");
+  box.classList.remove("hidden"), btn.classList.add("hidden"), btn.dataset.action = "", text.className = "";
+  const opt = wallpaperOptimizeState,
+    cache = wallpaperCacheState;
+  if ("running" === opt.state) {
+    text.textContent = `Making a lighter copy for smoother playback… ${opt.pct||0}%`;
+    btn.textContent = "Stop", btn.dataset.action = "stop-optimize", btn.classList.remove("hidden")
+  } else if ("downloading" === cache.state) {
+    text.textContent = cache.pct > 0 ? `Saving a copy on this device… ${cache.pct}%` :
+      "Saving a copy on this device…"
+  } else if (cw.record) {
+    const r = cw.record;
+    text.className = "wp-ok", text.textContent =
+      `Saved on this device · ${r.width}×${r.height} · ${(r.size/1048576).toFixed(1)} MB${r.optimized?" · optimized":""}`
+  } else {
+    const why = cache.reason ? WM.friendly(cache.reason) : "";
+    text.textContent = "Playing from your link." + (why ? " " + why + "." : "");
+    WM.checkUrl(cw.url, {
+      mode: "download"
+    }).ok && (btn.textContent = "Save a copy here", btn.dataset.action = "save", btn.classList.remove("hidden"))
+  }
+}
+document.getElementById("wallpaperUrlAllowBtn").addEventListener("click", async e => {
+  const action = e.currentTarget.dataset.action;
+  if ("stop-optimize" === action) return void(optimizeAbort && optimizeAbort.abort());
+  const cw = customWallpaper;
+  if (!cw || "save" !== action) return;
+  await self.WallpaperManager.requestAccess(cw.url); // first await — still inside the click
+  cacheCustomWallpaper(cw.url, wallpaperApplyToken)
+});
+document.getElementById("wallpaperUrlCancelBtn").addEventListener("click", () => {
+  wallpaperUrlJob && wallpaperUrlJob.abort()
+});
+document.getElementById("wallpaperUrlSaveBtn").addEventListener("click", wallpaperUrlUse), document.getElementById("closeShareCodeModal").addEventListener("click", () => closeModal(
   "shareCodeModal")), document.getElementById("shareCodeModal").addEventListener("click", e => {
   "shareCodeModal" === e.target.id && closeModal("shareCodeModal")
 }), document.getElementById("copyShareCodeBtn").addEventListener("click", async () => {
@@ -3860,7 +4347,7 @@ document.addEventListener("keydown", e => {
   const e = "hidden" === document.visibilityState;
   appEl.classList.toggle("tab-hidden", e), bgCanvasEl.classList.toggle("tab-hidden", e), e ? (
       CloudSync.flushPendingSync().catch(() => {}), bgWallpaperVideo.pause?.()) : ("block" ===
-      bgWallpaperVideo.style.display && bgWallpaperVideo.play?.().catch(() => {}),
+      bgWallpaperVideo.style.display && "running" !== wallpaperOptimizeState.state && bgWallpaperVideo.play?.().catch(() => {}),
     // Catch up right away instead of waiting out whatever's left of the
     // current poll interval — this is what makes switching back to this
     // tab feel instant after something changed on another device.
@@ -3872,7 +4359,12 @@ document.addEventListener("keydown", e => {
   // resolves) as opposed to the "throws an error" case already caught below —
   // neither the sign-in gate nor the boards ever showing up within 8s means
   // something is stuck, not just slow.
-  startupSettled || appLooksAlive() || showRecoveryBanner("startup watchdog timeout (nothing rendered after 10s)")
+  if (startupSettled || appLooksAlive()) return;
+  // The cold-start gate is allowed up to ~12s of honest work — check again once it must be over.
+  if (self.BootGate && self.BootGate.isActive()) return void setTimeout(() => {
+    startupSettled || appLooksAlive() || showRecoveryBanner("startup watchdog timeout (nothing rendered after 18s)")
+  }, 8000);
+  showRecoveryBanner("startup watchdog timeout (nothing rendered after 10s)")
 }, 10000), async function() {
   try {
     showBoardsSkeleton();
@@ -3891,8 +4383,12 @@ document.addEventListener("keydown", e => {
       await Store.getUser() && await Store.setUser(null);
       return startupSettled = !0, showAuthGate(), void await renderAuth()
     }
-    await CloudSync.adoptLegacyOwner().catch(() => {});
-    await refresh(), startupSettled = !0, state.settings.performanceMode || spawnParticles(),
+    if ("signedOut" === await runStartupLoad()) {
+      // the saved session turned out to be dead — same outcome as not being signed in at all
+      await Store.getUser() && await Store.setUser(null);
+      return startupSettled = !0, showAuthGate(), void await renderAuth();
+    }
+    startupSettled = !0, state.settings.performanceMode || spawnParticles(),
       await renderAuth(), await maybeShowChangelog(), await maybeStartOnboarding(),
       // Wallpaper catalog + cloud pull + realtime poll are NOT needed for the
       // first paint — schedule them for the first idle moment so machines with

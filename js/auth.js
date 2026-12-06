@@ -29,8 +29,12 @@ async function getGoogleTokenWithPicker() {
   return token;
 }
 const Auth = {
-  async signIn() {
+  // opts.onPhase("verifying" | "connecting") lets the UI show the real progress after Google's
+  // account picker closes (profile check → cloud sign-in + first pull).
+  async signIn(opts) {
+    const onPhase = opts && typeof opts.onPhase === "function" ? opts.onPhase : () => {};
     const token = await getGoogleTokenWithPicker();
+    onPhase("verifying");
     const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: {
         Authorization: `Bearer ${token}`
@@ -48,6 +52,7 @@ const Auth = {
     // the error and carry on "signed in") left a saved cloud session next to
     // un-synced local data — the exact recipe for overwriting a real backup.
     let isNewAccount = false;
+    onPhase("connecting");
     try {
       const r = await CloudSync.signIn(token);
       isNewAccount = !!r?.isNewAccount;
